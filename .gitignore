@@ -1,0 +1,13 @@
+**/bin/
+**/obj/
+*.user
+*.suo
+packages/
+.vs/
+.idea/
+.vscode/
+*.log
+.env*
+**/Data/*.db
+**/Data/*.db-shm
+**/Data/*.db-wal

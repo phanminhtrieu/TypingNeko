@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TypingNeko.App/TypingNeko.App.csproj" />
+    <Project Path="src/TypingNeko.Application/TypingNeko.Application.csproj" />
+    <Project Path="src/TypingNeko.Domain/TypingNeko.Domain.csproj" />
+    <Project Path="src/TypingNeko.Infrastructure/TypingNeko.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TypingNeko.App.Tests/TypingNeko.App.Tests.csproj" />
+    <Project Path="tests/TypingNeko.Application.Tests/TypingNeko.Application.Tests.csproj" />
+    <Project Path="tests/TypingNeko.Domain.Tests/TypingNeko.Domain.Tests.csproj" />
+  </Folder>
+</Solution>

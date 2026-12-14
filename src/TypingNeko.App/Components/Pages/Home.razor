@@ -1,0 +1,74 @@
+﻿@page "/"
+@rendermode InteractiveServer
+@using TypingNeko.Application.Contracts
+@inject HypothesisSyncService SyncService
+@inject IConfiguration Configuration
+
+<PageTitle>TypingNeko</PageTitle>
+
+<main class="dashboard-shell">
+    <section class="hero-panel">
+        <p class="eyebrow">HYPOTHESIS VOCABULARY</p>
+        <h1>Turn saved words into muscle memory.</h1>
+        <p>Sync highlights tagged <strong>vocab</strong>, then practice them in focused typing sessions.</p>
+        <button class="primary-button" disabled="@isSyncing" @onclick="SyncAsync">
+            @(isSyncing ? "Syncing…" : "Sync from Hypothesis")
+        </button>
+    </section>
+
+    @if (!string.IsNullOrWhiteSpace(statusMessage))
+    {
+        <section class="status-card">
+            <strong>@statusTitle</strong>
+            <span>@statusMessage</span>
+        </section>
+    }
+
+    <section class="action-grid">
+        <a class="action-card" href="vocabulary">
+            <span>01</span>
+            <h2>Vocabulary</h2>
+            <p>Review, search, and remove imported words.</p>
+        </a>
+        <a class="action-card" href="typing">
+            <span>02</span>
+            <h2>Practice</h2>
+            <p>Start a character-by-character typing test.</p>
+        </a>
+        <a class="action-card" href="progress">
+            <span>03</span>
+            <h2>Progress</h2>
+            <p>Review accuracy and completed sessions.</p>
+        </a>
+    </section>
+</main>
+
+@code {
+    private static readonly Guid LearnerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private bool isSyncing;
+    private string? statusTitle;
+    private string? statusMessage;
+
+    private async Task SyncAsync()
+    {
+        isSyncing = true;
+        statusTitle = null;
+        statusMessage = null;
+
+        var result = await SyncService.SyncAsync(
+            LearnerId,
+            Configuration["Hypothesis:ApiToken"],
+            Configuration["Hypothesis:GroupId"]);
+        statusTitle = result.Status switch
+        {
+            "success" => "Sync complete",
+            "empty" => "No vocabulary found",
+            _ => "Sync unavailable"
+        };
+        statusMessage = result.Status == "empty"
+            ? "Add a highlight tagged vocab in Hypothesis, then sync again."
+            : result.Message ?? $"{result.CreatedCount} new words imported; {result.DeduplicatedCount} duplicates skipped.";
+
+        isSyncing = false;
+    }
+}

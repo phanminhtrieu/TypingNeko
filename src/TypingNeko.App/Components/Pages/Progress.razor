@@ -1,0 +1,50 @@
+@page "/progress"
+@rendermode InteractiveServer
+@inject PracticeProgressService ProgressService
+
+<PageTitle>Progress</PageTitle>
+
+<main class="content-shell">
+    <header class="page-heading">
+        <div>
+            <p class="eyebrow">PRACTICE HISTORY</p>
+            <h1>Progress</h1>
+        </div>
+    </header>
+
+    @if (sessions.Count == 0)
+    {
+        <section class="empty-state">
+            <h2>No sessions yet</h2>
+            <p>Complete a typing session to see your progress here.</p>
+            <a class="primary-button" href="/typing">Start practice</a>
+        </section>
+    }
+    else
+    {
+        <section class="progress-list">
+            @foreach (var session in sessions)
+            {
+                <article class="progress-row">
+                    <div>
+                        <strong>@session.StartedAtUtc.ToLocalTime().ToString("MMM d, yyyy")</strong>
+                        <span>@session.StartedAtUtc.ToLocalTime().ToString("HH:mm")</span>
+                    </div>
+                    <div><strong>@session.AccuracyPercent.ToString("0.0")%</strong><span>Accuracy</span></div>
+                    <div><strong>@session.WordsCompleted/@session.WordsAttempted</strong><span>Words</span></div>
+                    <div><strong>@(session.ElapsedMilliseconds / 1000)s</strong><span>Time</span></div>
+                </article>
+            }
+        </section>
+    }
+</main>
+
+@code {
+    private static readonly Guid LearnerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private IReadOnlyList<SessionSummaryDto> sessions = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        sessions = await ProgressService.GetSessionsAsync(LearnerId);
+    }
+}
