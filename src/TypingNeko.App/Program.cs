@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using TypingNeko.App.Components;
 using TypingNeko.Application.Services;
 using TypingNeko.Domain.Entities;
@@ -21,7 +22,23 @@ var dataDirectory = Path.Combine(builder.Environment.ContentRootPath, "Data");
 Directory.CreateDirectory(dataDirectory);
 var connectionString = $"Data Source={Path.Combine(dataDirectory, "typingneko.db")}";
 
-builder.Services.AddDbContext<TypingNekoDbContext>(options => options.UseSqlite(connectionString));
+var neonDatabaseUrl = builder.Configuration["DATABASE_URL"];
+if (string.IsNullOrWhiteSpace(neonDatabaseUrl))
+{
+    neonDatabaseUrl = builder.Configuration["NEKO_DB_DATABASE_URL"];
+}
+
+if (string.IsNullOrWhiteSpace(neonDatabaseUrl))
+{
+    builder.Services.AddDbContext<TypingNekoDbContext>(options => options.UseSqlite(connectionString));
+}
+else
+{
+    var postgresConnectionString = BuildNeonConnectionString(neonDatabaseUrl);
+    builder.Services.AddDbContext<TypingNekoDbContext>(options =>
+        options.UseNpgsql(postgresConnectionString, postgres =>
+            postgres.MigrationsAssembly("TypingNeko.Infrastructure.PostgresMigrations")));
+}
 builder.Services.AddHttpClient<HypothesisApiClient>(client =>
 {
     client.BaseAddress = new Uri("https://hypothes.is/api/");
@@ -112,3 +129,29 @@ app.MapPatch("/api/vocabulary/{id:guid}", async (Guid id, string groupId, bool? 
 });
 
 app.Run();
+
+static string BuildNeonConnectionString(string databaseUrl)
+{
+    if (!Uri.TryCreate(databaseUrl, UriKind.Absolute, out var databaseUri) ||
+        (databaseUri.Scheme != "postgres" && databaseUri.Scheme != "postgresql"))
+    {
+        throw new InvalidOperationException("DATABASE_URL must be a PostgreSQL connection URL.");
+    }
+
+    var credentials = databaseUri.UserInfo.Split(':', 2);
+    if (credentials.Length != 2 || string.IsNullOrWhiteSpace(databaseUri.Host))
+    {
+        throw new InvalidOperationException("DATABASE_URL must include PostgreSQL host and credentials.");
+    }
+
+    return new NpgsqlConnectionStringBuilder
+    {
+        Host = databaseUri.Host,
+        Port = databaseUri.IsDefaultPort ? 5432 : databaseUri.Port,
+        Database = Uri.UnescapeDataString(databaseUri.AbsolutePath.TrimStart('/')),
+        Username = Uri.UnescapeDataString(credentials[0]),
+        Password = Uri.UnescapeDataString(credentials[1]),
+        SslMode = SslMode.Require,
+        Pooling = true
+    }.ConnectionString;
+}

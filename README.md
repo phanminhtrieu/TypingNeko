@@ -33,3 +33,7 @@ dotnet test TypingNeko.slnx
 ## Data
 
 The MVP stores data in `src/TypingNeko.App/Data/typingneko.db`. Hypothesis credentials are read from configuration and should not be committed.
+
+## Deploy with Neon
+
+The app uses SQLite for local development. When the `DATABASE_URL` or `NEKO_DB_DATABASE_URL` environment variable contains a Neon PostgreSQL URL, it switches to PostgreSQL and applies the PostgreSQL migrations at startup. The root `Dockerfile` is for Vercel's Container Runtime; set the Vercel project framework to **Container**, keep the project root at the repository root, and make sure the Neon integration provides its database URL to the Production environment.
