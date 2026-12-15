@@ -4,6 +4,7 @@
     <Project Path="src/TypingNeko.Application/TypingNeko.Application.csproj" />
     <Project Path="src/TypingNeko.Domain/TypingNeko.Domain.csproj" />
     <Project Path="src/TypingNeko.Infrastructure/TypingNeko.Infrastructure.csproj" />
+    <Project Path="src/TypingNeko.Infrastructure.PostgresMigrations/TypingNeko.Infrastructure.PostgresMigrations.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TypingNeko.App.Tests/TypingNeko.App.Tests.csproj" />

@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\TypingNeko.Application\TypingNeko.Application.csproj" />
     <ProjectReference Include="..\TypingNeko.Infrastructure\TypingNeko.Infrastructure.csproj" />
+    <ProjectReference Include="..\TypingNeko.Infrastructure.PostgresMigrations\TypingNeko.Infrastructure.PostgresMigrations.csproj" />
   </ItemGroup>
 
   <ItemGroup>
