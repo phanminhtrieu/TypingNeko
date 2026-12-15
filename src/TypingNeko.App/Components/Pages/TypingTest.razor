@@ -6,6 +6,8 @@
 @inject PracticeSessionService PracticeService
 @inject HypothesisSyncService SyncService
 @inject IConfiguration Configuration
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
 <PageTitle>Practice</PageTitle>
 
@@ -48,7 +50,7 @@
     }
     else if (sessionResult is not null)
     {
-        <section class="typing-result" aria-live="polite">
+        <section class="typing-result" tabindex="0" @ref="resultArea" aria-live="polite" aria-label="Test complete. Press Tab to restart.">
             <p class="typing-kicker">test complete</p>
             <div class="result-wpm"><strong>@Wpm</strong><span>wpm</span></div>
             <div class="result-stats">
@@ -118,6 +120,9 @@
     private IReadOnlyList<VocabularyDto> available = [];
     private IReadOnlyList<VocabularyDto> testWords = [];
     private ElementReference typingArea;
+    private ElementReference resultArea;
+    private IJSObjectReference? keyboardModule;
+    private DotNetObjectReference<TypingTest>? dotNetReference;
     private Guid? sessionId;
     private int wordCount = 25;
     private int currentIndex;
@@ -156,10 +161,24 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            keyboardModule = await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Pages/TypingTest.razor.js");
+            dotNetReference = DotNetObjectReference.Create(this);
+            await keyboardModule.InvokeVoidAsync("registerCompletionShortcut", dotNetReference);
+        }
+
         if (available.Count > 0 && shouldFocus)
         {
             shouldFocus = false;
-            await typingArea.FocusAsync();
+            if (sessionResult is not null)
+            {
+                await resultArea.FocusAsync();
+            }
+            else
+            {
+                await typingArea.FocusAsync();
+            }
         }
     }
 
@@ -195,13 +214,13 @@
 
     private async Task HandleKeyDown(KeyboardEventArgs args)
     {
-        if (sessionId is null || currentIndex >= testWords.Count) return;
-
         if (args.Key == "Tab" || args.Key == "Escape")
         {
             await RestartAsync();
             return;
         }
+
+        if (sessionId is null || currentIndex >= testWords.Count) return;
 
         if (args.Key == "Backspace")
         {
@@ -246,6 +265,15 @@
         lastTypedIndex = typedWord.Length - 1;
     }
 
+    [JSInvokable]
+    public async Task RestartAfterCompletionAsync()
+    {
+        if (sessionResult is null) return;
+
+        await RestartAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
     private async Task SubmitCurrentWordAsync()
     {
         if (sessionId is null || currentIndex >= testWords.Count) return;
@@ -279,7 +307,6 @@
         if (currentIndex >= testWords.Count)
         {
             sessionResult = await PracticeService.CompleteAsync(sessionId.Value, LearnerId);
-            shouldFocus = false;
         }
 
         await InvokeAsync(StateHasChanged);
@@ -298,4 +325,21 @@
     }
 
     private static string RoomUrl(string groupId) => $"/typing?groupId={System.Uri.EscapeDataString(groupId)}";
+
+    public async ValueTask DisposeAsync()
+    {
+        dotNetReference?.Dispose();
+
+        if (keyboardModule is null) return;
+
+        try
+        {
+            await keyboardModule.InvokeVoidAsync("unregisterCompletionShortcut");
+            await keyboardModule.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+            // The browser may already have disconnected while the component is being disposed.
+        }
+    }
 }
