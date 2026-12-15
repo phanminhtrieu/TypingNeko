@@ -4,6 +4,7 @@ public sealed class VocabularyEntry
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid LearnerId { get; set; }
+    public string GroupId { get; set; } = HypothesisRoom.LegacyGroupId;
     public string DisplayText { get; set; } = string.Empty;
     public string NormalizedText { get; set; } = string.Empty;
     public bool IsActive { get; set; } = true;

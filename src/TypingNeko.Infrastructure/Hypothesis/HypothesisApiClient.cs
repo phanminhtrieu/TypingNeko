@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 
 namespace TypingNeko.Infrastructure.Hypothesis;
 
@@ -8,6 +9,25 @@ public sealed class HypothesisApiClient(HttpClient httpClient)
     public void SetApiToken(string token)
     {
         httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+    }
+
+    public async Task<string> GetAuthenticatedUserIdAsync(CancellationToken cancellationToken = default)
+    {
+        using var response = await httpClient.GetAsync("profile", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        var profile = await response.Content.ReadFromJsonAsync<HypothesisProfileResponse>(cancellationToken: cancellationToken)
+            ?? throw new JsonException("Hypothesis returned an empty profile response.");
+        return !string.IsNullOrWhiteSpace(profile.UserId)
+            ? profile.UserId
+            : throw new UnauthorizedAccessException("Hypothesis did not authenticate the configured account.");
+    }
+
+    public async Task<IReadOnlyList<HypothesisGroupResponse>> GetJoinedGroupsAsync(CancellationToken cancellationToken = default)
+    {
+        using var response = await httpClient.GetAsync("profile/groups", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<List<HypothesisGroupResponse>>(cancellationToken: cancellationToken)
+            ?? throw new JsonException("Hypothesis returned an invalid group list.");
     }
 
     public async Task<IReadOnlyList<HypothesisAnnotationResponse>> SearchAsync(string groupId, CancellationToken cancellationToken = default)

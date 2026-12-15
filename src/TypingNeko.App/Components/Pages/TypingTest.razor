@@ -1,16 +1,48 @@
 @page "/typing"
 @rendermode InteractiveServer
+@using TypingNeko.Application.Contracts
+@using TypingNeko.Domain.Entities
 @inject VocabularyService VocabularyService
 @inject PracticeSessionService PracticeService
+@inject HypothesisSyncService SyncService
+@inject IConfiguration Configuration
 
 <PageTitle>Practice</PageTitle>
 
 <main class="typing-shell">
-    @if (available.Count == 0)
+    @if (string.IsNullOrWhiteSpace(GroupId))
     {
         <section class="typing-empty">
-            <p class="typing-kicker">no words available</p>
-            <h1>Sync your vocabulary first.</h1>
+            <p class="typing-kicker">choose your room</p>
+            <h1>Which words do you want to practice?</h1>
+            @if (roomChoices.Count == 0)
+            {
+                <a href="/" class="typing-link">go to dashboard to find a room</a>
+            }
+            else
+            {
+                <div class="typing-room-options">
+                    @foreach (var room in roomChoices)
+                    {
+                        <a class="typing-link" href="@RoomUrl(room.GroupId)">@room.Name <span>(@room.VocabularyCount)</span></a>
+                    }
+                </div>
+            }
+        </section>
+    }
+    else if (selectedRoom is null)
+    {
+        <section class="typing-empty">
+            <p class="typing-kicker">room unavailable</p>
+            <h1>This room is not in the last known membership list.</h1>
+            <a href="/" class="typing-link">go to dashboard</a>
+        </section>
+    }
+    else if (available.Count == 0)
+    {
+        <section class="typing-empty">
+            <p class="typing-kicker">no words in @selectedRoom.Name</p>
+            <h1>Sync this room first.</h1>
             <a href="/" class="typing-link">go to dashboard</a>
         </section>
     }
@@ -80,6 +112,9 @@
 
 @code {
     private static readonly Guid LearnerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private IReadOnlyList<HypothesisRoomDto> rooms = [];
+    private IReadOnlyList<HypothesisRoomDto> roomChoices => rooms.Where(x => x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId).ToList();
+    private HypothesisRoomDto? selectedRoom;
     private IReadOnlyList<VocabularyDto> available = [];
     private IReadOnlyList<VocabularyDto> testWords = [];
     private ElementReference typingArea;
@@ -95,6 +130,9 @@
     private bool shakeWord;
     private int lastTypedIndex = -1;
 
+    [SupplyParameterFromQuery(Name = "groupId")]
+    public string? GroupId { get; set; }
+
     private int Wpm
     {
         get
@@ -105,9 +143,14 @@
         }
     }
 
-    protected override async Task OnInitializedAsync()
+    protected override async Task OnParametersSetAsync()
     {
-        available = await VocabularyService.SearchAsync(LearnerId, null, true);
+        var result = await SyncService.GetRoomsAsync(LearnerId, Configuration["Hypothesis:ApiToken"]);
+        rooms = result.Rooms;
+        selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+        available = selectedRoom is null
+            ? []
+            : await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, null, true);
         if (available.Count > 0) await RestartAsync();
     }
 
@@ -136,7 +179,8 @@
             .Take(Math.Min(wordCount, available.Count))
             .ToList();
 
-        var result = await PracticeService.StartAsync(LearnerId, testWords.Select(x => x.Id).ToList());
+        if (selectedRoom is null) return;
+        var result = await PracticeService.StartAsync(LearnerId, selectedRoom.GroupId, testWords.Select(x => x.Id).ToList());
         sessionId = result.SessionId;
         sessionResult = null;
         currentIndex = 0;
@@ -252,4 +296,6 @@
         shakeWord = false;
         await InvokeAsync(StateHasChanged);
     }
+
+    private static string RoomUrl(string groupId) => $"/typing?groupId={System.Uri.EscapeDataString(groupId)}";
 }

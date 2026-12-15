@@ -9,18 +9,20 @@ namespace TypingNeko.Application.Services;
 
 public sealed class PracticeSessionService(TypingNekoDbContext db)
 {
-    public async Task<SessionResultDto> StartAsync(Guid learnerId, IReadOnlyCollection<Guid> entryIds)
+    public async Task<SessionResultDto> StartAsync(Guid learnerId, string groupId, IReadOnlyCollection<Guid> entryIds)
     {
         if (entryIds.Count == 0) throw new InvalidOperationException("A practice session requires at least one active vocabulary entry.");
 
         var entries = await db.VocabularyEntries
-            .Where(x => x.LearnerId == learnerId && x.IsActive && entryIds.Contains(x.Id))
+            .Where(x => x.LearnerId == learnerId && x.GroupId == groupId && x.IsActive && entryIds.Contains(x.Id))
             .ToListAsync();
-        if (entries.Count == 0) throw new InvalidOperationException("No active vocabulary entries were selected.");
+        if (entries.Count == 0 || entries.Count != entryIds.Distinct().Count())
+            throw new InvalidOperationException("Selected entries must be active vocabulary from the chosen room.");
 
         var session = new PracticeSession
         {
             LearnerId = learnerId,
+            GroupId = groupId,
             StartedAtUtc = DateTimeOffset.UtcNow,
             Status = SessionStatus.Active
         };

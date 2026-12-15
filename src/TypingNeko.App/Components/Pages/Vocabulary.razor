@@ -1,61 +1,125 @@
 @page "/vocabulary"
 @rendermode InteractiveServer
+@using TypingNeko.Application.Contracts
+@using TypingNeko.Domain.Entities
 @inject VocabularyService VocabularyService
+@inject HypothesisSyncService SyncService
+@inject IConfiguration Configuration
 
 <PageTitle>Vocabulary</PageTitle>
 
 <main class="content-shell">
-    <header class="page-heading">
-        <div>
-            <p class="eyebrow">IMPORTED FROM HYPOTHESIS</p>
-            <h1>Vocabulary</h1>
-        </div>
-        <input class="search-input" @bind="query" @bind:event="oninput" @onchange="LoadAsync" placeholder="Search words" aria-label="Search vocabulary" />
-    </header>
-
-    @if (items.Count == 0)
+    @if (string.IsNullOrWhiteSpace(GroupId))
+    {
+        <header class="page-heading">
+            <div>
+                <p class="eyebrow">ROOM-SCOPED WORDS</p>
+                <h1>Choose a room</h1>
+            </div>
+        </header>
+        @if (roomChoices.Count == 0)
+        {
+            <section class="empty-state">
+                <h2>No rooms available</h2>
+                <p>Refresh your joined rooms from the dashboard, then choose a room to review its vocabulary.</p>
+                <a class="primary-button" href="/">Go to dashboard</a>
+            </section>
+        }
+        else
+        {
+            <section class="room-grid">
+                @foreach (var room in roomChoices)
+                {
+                    <a class="room-card room-choice" href="@RoomUrl(room.GroupId)">
+                        <p class="eyebrow">@(room.GroupId == HypothesisRoom.LegacyGroupId ? "UNASSIGNED" : "HYPOTHESIS ROOM")</p>
+                        <h2>@room.Name</h2>
+                        <p>@room.VocabularyCount active words</p>
+                    </a>
+                }
+            </section>
+        }
+    }
+    else if (selectedRoom is null)
     {
         <section class="empty-state">
-            <h2>No vocabulary yet</h2>
-            <p>Add a highlight tagged <strong>vocab</strong> in Hypothesis, then sync from the dashboard.</p>
-            <a class="primary-button" href="/">Go to dashboard</a>
+            <h2>Room unavailable</h2>
+            <p>This room is not in the last successfully retrieved membership list.</p>
+            <a class="primary-button" href="/">Return to dashboard</a>
         </section>
     }
     else
     {
-        <section class="vocab-list">
-            @foreach (var item in items)
-            {
-                <article class="vocab-row">
-                    <div>
-                        <h2>@item.DisplayText</h2>
-                        @if (!string.IsNullOrWhiteSpace(item.SourceUri))
-                        {
-                            <a href="@item.SourceUri" target="_blank" rel="noreferrer">View source</a>
-                        }
-                    </div>
-                    <button class="text-button" @onclick="() => RemoveAsync(item.Id)">Remove</button>
-                </article>
-            }
-        </section>
+        <header class="page-heading">
+            <div>
+                <p class="eyebrow">VOCABULARY FROM @selectedRoom.Name.ToUpperInvariant()</p>
+                <h1>Vocabulary</h1>
+            </div>
+            <input class="search-input" @bind="query" @bind:event="oninput" @onchange="LoadWordsAsync" placeholder="Search words" aria-label="Search vocabulary in this room" />
+        </header>
+
+        <p class="room-context-line"><a href="/">← All rooms</a><span>@selectedRoom.VocabularyCount active words in this room</span></p>
+
+        @if (items.Count == 0)
+        {
+            <section class="empty-state">
+                <h2>No vocabulary in this room yet</h2>
+                <p>Add a highlight tagged <strong>vocab</strong> in this Hypothesis room, then sync this room from the dashboard.</p>
+                <a class="primary-button" href="/">Go to dashboard</a>
+            </section>
+        }
+        else
+        {
+            <section class="vocab-list">
+                @foreach (var item in items)
+                {
+                    <article class="vocab-row">
+                        <div>
+                            <h2>@item.DisplayText</h2>
+                            @if (!string.IsNullOrWhiteSpace(item.SourceUri))
+                            {
+                                <a href="@item.SourceUri" target="_blank" rel="noreferrer">View source</a>
+                            }
+                        </div>
+                        <button class="text-button" @onclick="() => RemoveAsync(item.Id)">Remove</button>
+                    </article>
+                }
+            </section>
+        }
     }
 </main>
 
 @code {
     private static readonly Guid LearnerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private IReadOnlyList<HypothesisRoomDto> rooms = [];
+    private IReadOnlyList<HypothesisRoomDto> roomChoices => rooms.Where(x => x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId).ToList();
     private IReadOnlyList<VocabularyDto> items = [];
+    private HypothesisRoomDto? selectedRoom;
     private string? query;
 
-    protected override async Task OnInitializedAsync() => await LoadAsync();
+    [SupplyParameterFromQuery(Name = "groupId")]
+    public string? GroupId { get; set; }
 
-    private async Task LoadAsync()
+    protected override async Task OnParametersSetAsync()
     {
-        items = await VocabularyService.SearchAsync(LearnerId, query, true);
+        var result = await SyncService.GetRoomsAsync(LearnerId, Configuration["Hypothesis:ApiToken"]);
+        rooms = result.Rooms;
+        selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+        if (selectedRoom is not null) await LoadWordsAsync();
+        else items = [];
+    }
+
+    private async Task LoadWordsAsync()
+    {
+        if (selectedRoom is null) return;
+        items = await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, query, true);
     }
 
     private async Task RemoveAsync(Guid id)
     {
-        await VocabularyService.UpdateAsync(LearnerId, id, false, null);
-        await LoadAsync();
+        if (selectedRoom is null) return;
+        await VocabularyService.UpdateAsync(LearnerId, selectedRoom.GroupId, id, false, null);
+        await LoadWordsAsync();
     }
+
+    private static string RoomUrl(string groupId) => $"/vocabulary?groupId={System.Uri.EscapeDataString(groupId)}";
 }

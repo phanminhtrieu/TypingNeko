@@ -11,7 +11,7 @@ public sealed class PracticeProgressService(TypingNekoDbContext db)
         var sessions = await db.PracticeSessions.AsNoTracking()
             .Where(x => x.LearnerId == learnerId)
             .Select(x => new SessionSummaryDto(x.Id, x.StartedAtUtc, x.CompletedAtUtc,
-                x.WordsAttempted, x.WordsCompleted, x.AccuracyPercent, x.ElapsedMilliseconds))
+                x.WordsAttempted, x.WordsCompleted, x.AccuracyPercent, x.ElapsedMilliseconds, x.GroupId))
             .ToListAsync();
 
         return sessions

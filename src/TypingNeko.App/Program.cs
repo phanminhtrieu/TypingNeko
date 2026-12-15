@@ -46,6 +46,29 @@ using (var scope = app.Services.CreateScope())
         db.Learners.Add(new Learner { Id = learnerId, DisplayName = "Local Learner" });
         await db.SaveChangesAsync();
     }
+
+    var configuredGroupId = app.Configuration["Hypothesis:GroupId"];
+    var legacyGroupId = TypingNeko.Domain.Entities.HypothesisRoom.LegacyGroupId;
+    var targetGroupId = string.IsNullOrWhiteSpace(configuredGroupId) ? legacyGroupId : configuredGroupId.Trim();
+    var room = await db.HypothesisRooms.FindAsync(learnerId, targetGroupId);
+    if (room is null)
+    {
+        room = new TypingNeko.Domain.Entities.HypothesisRoom
+        {
+            LearnerId = learnerId,
+            GroupId = targetGroupId,
+            Name = targetGroupId == legacyGroupId ? "Legacy vocabulary" : targetGroupId
+        };
+        db.HypothesisRooms.Add(room);
+    }
+
+    await db.VocabularyEntries
+        .Where(x => x.LearnerId == learnerId && x.GroupId == legacyGroupId && targetGroupId != legacyGroupId)
+        .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.GroupId, targetGroupId));
+    await db.HypothesisAnnotations
+        .Where(x => x.LearnerId == learnerId && x.GroupId == legacyGroupId && targetGroupId != legacyGroupId)
+        .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.GroupId, targetGroupId));
+    await db.SaveChangesAsync();
 }
 
 // Configure the HTTP request pipeline.
@@ -62,21 +85,29 @@ app.MapStaticAssets();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
-app.MapPost("/api/hypothesis/sync", async (HypothesisSyncService sync, IConfiguration config) =>
+app.MapGet("/api/hypothesis/rooms", async (HypothesisSyncService sync, IConfiguration config) =>
 {
-    var result = await sync.SyncAsync(
+    var result = await sync.GetRoomsAsync(
+        Guid.Parse("11111111-1111-1111-1111-111111111111"),
+        config["Hypothesis:ApiToken"]);
+    return Results.Ok(result);
+});
+
+app.MapPost("/api/hypothesis/rooms/{groupId}/sync", async (string groupId, HypothesisSyncService sync, IConfiguration config) =>
+{
+    var result = await sync.SyncRoomAsync(
         Guid.Parse("11111111-1111-1111-1111-111111111111"),
         config["Hypothesis:ApiToken"],
-        config["Hypothesis:GroupId"]);
+        groupId);
     return result.Status == "failed" ? Results.Json(result, statusCode: 502) : Results.Ok(result);
 });
 
-app.MapGet("/api/vocabulary", async (Guid learnerId, string? query, bool activeOnly, VocabularyService service) =>
-    Results.Ok(await service.SearchAsync(learnerId, query, activeOnly)));
+app.MapGet("/api/vocabulary", async (Guid learnerId, string groupId, string? query, bool activeOnly, VocabularyService service) =>
+    Results.Ok(await service.SearchAsync(learnerId, groupId, query, activeOnly)));
 
-app.MapPatch("/api/vocabulary/{id:guid}", async (Guid id, bool? isActive, bool? isPhraseConfirmed, VocabularyService service) =>
+app.MapPatch("/api/vocabulary/{id:guid}", async (Guid id, string groupId, bool? isActive, bool? isPhraseConfirmed, VocabularyService service) =>
 {
-    await service.UpdateAsync(Guid.Parse("11111111-1111-1111-1111-111111111111"), id, isActive, isPhraseConfirmed);
+    await service.UpdateAsync(Guid.Parse("11111111-1111-1111-1111-111111111111"), groupId, id, isActive, isPhraseConfirmed);
     return Results.NoContent();
 });
 

@@ -11,152 +11,295 @@ namespace TypingNeko.Application.Services;
 
 public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiClient hypothesis)
 {
-    public async Task<SyncResult> SyncAsync(Guid learnerId, string? token, string? groupId, CancellationToken cancellationToken = default)
+    public async Task<RoomListResult> GetRoomsAsync(Guid learnerId, string? token, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(token))
         {
-            await UpdateConnectionAsync(learnerId, SyncStatus.Failed);
-            return new SyncResult("failed", 0, 0, 0, 0, "Hypothesis API token is not configured.");
-        }
-
-        if (string.IsNullOrWhiteSpace(groupId))
-        {
-            await UpdateConnectionAsync(learnerId, SyncStatus.Failed);
-            return new SyncResult("failed", 0, 0, 0, 0, "A Hypothesis group ID is required. Public and unrelated groups will not be imported.");
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), false, false,
+                "Hypothesis API token is not configured.");
         }
 
         try
         {
             hypothesis.SetApiToken(token);
-            var learner = await db.Learners.FindAsync([learnerId], cancellationToken);
-            if (learner is null)
-            {
-                learner = new Learner { Id = learnerId, DisplayName = "Learner" };
-                db.Learners.Add(learner);
-            }
+            var userId = await hypothesis.GetAuthenticatedUserIdAsync(cancellationToken);
+            var groups = await hypothesis.GetJoinedGroupsAsync(cancellationToken);
+            var learner = await EnsureLearnerAsync(learnerId, cancellationToken);
+            var now = DateTimeOffset.UtcNow;
 
-            IReadOnlyList<HypothesisAnnotationResponse> annotations;
-            try
-            {
-                annotations = await hypothesis.SearchAsync(groupId, cancellationToken);
-            }
-            catch (HttpRequestException)
-            {
-                await UpdateConnectionAsync(learnerId, SyncStatus.Failed);
-                return new SyncResult("failed", 0, 0, 0, 0, "Hypothesis could not be reached. The last successful import remains available.");
-            }
+            var rooms = await db.HypothesisRooms.Where(x => x.LearnerId == learnerId).ToListAsync(cancellationToken);
+            foreach (var room in rooms) room.IsMember = false;
 
-            var candidates = annotations
-                .Where(x => x.Tags.Any(t => t.Equals("vocab", StringComparison.OrdinalIgnoreCase)))
-                .Select(x => new
+            foreach (var group in groups.Where(x => !string.IsNullOrWhiteSpace(x.Id)))
+            {
+                var room = rooms.FirstOrDefault(x => x.GroupId == group.Id);
+                if (room is null)
                 {
-                    x.Id,
-                    Uri = x.Uri ?? string.Empty,
-                    Highlight = x.Target
-                        .SelectMany(t => t.Selector)
-                        .Select(s => s.Exact)
-                        .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? x.Text,
-                    x.Updated,
-                    TagsJson = JsonSerializer.Serialize(x.Tags)
-                })
-                .Where(x => !string.IsNullOrWhiteSpace(x.Highlight))
-                .ToList();
-
-            var created = 0;
-            var deduplicated = 0;
-            var knownNormalizedTexts = await db.VocabularyEntries
-                .AsNoTracking()
-                .Where(x => x.LearnerId == learnerId)
-                .Select(x => x.NormalizedText)
-                .ToHashSetAsync(cancellationToken);
-            var candidateNormalizedTexts = new HashSet<string>(StringComparer.Ordinal);
-
-            foreach (var candidate in candidates)
-            {
-                var display = candidate.Highlight!.Trim();
-                var normalized = TypingRules.Normalize(display);
-                if (string.IsNullOrWhiteSpace(normalized)) continue;
-                candidateNormalizedTexts.Add(normalized);
-
-                var annotation = await db.HypothesisAnnotations.FindAsync([candidate.Id], cancellationToken);
-                if (annotation is null)
-                {
-                    db.HypothesisAnnotations.Add(new HypothesisAnnotation
-                    {
-                        Id = candidate.Id,
-                        LearnerId = learnerId,
-                        Uri = candidate.Uri,
-                        HighlightText = display,
-                        TagsJson = candidate.TagsJson,
-                        UpdatedAtUtc = candidate.Updated ?? DateTimeOffset.UtcNow
-                    });
+                    room = new HypothesisRoom { LearnerId = learnerId, GroupId = group.Id };
+                    db.HypothesisRooms.Add(room);
+                    rooms.Add(room);
                 }
 
-                if (!knownNormalizedTexts.Add(normalized))
-                {
-                    deduplicated++;
-
-                    var existingEntry = await db.VocabularyEntries
-                        .FirstOrDefaultAsync(x => x.LearnerId == learnerId && x.NormalizedText == normalized, cancellationToken);
-                    if (existingEntry is not null && !existingEntry.IsActive)
-                    {
-                        existingEntry.IsActive = true;
-                        existingEntry.RemovedAtUtc = null;
-                    }
-                    continue;
-                }
-
-                db.VocabularyEntries.Add(new VocabularyEntry
-                {
-                    LearnerId = learnerId,
-                    DisplayText = display,
-                    NormalizedText = normalized,
-                    IsActive = true
-                });
-                created++;
+                room.Name = string.IsNullOrWhiteSpace(group.Name) ? group.Id : group.Name.Trim();
+                room.GroupType = group.Type;
+                room.IsMember = true;
+                room.LastMembershipCheckUtc = now;
             }
 
-            var staleEntries = await db.VocabularyEntries
-                .Where(x => x.LearnerId == learnerId && x.IsActive)
-                .ToListAsync(cancellationToken);
-            var removedCount = 0;
-            foreach (var staleEntry in staleEntries)
+            var connection = await db.HypothesisConnections.FindAsync([learnerId], cancellationToken);
+            if (connection is null)
             {
-                if (candidateNormalizedTexts.Contains(staleEntry.NormalizedText)) continue;
-                staleEntry.IsActive = false;
-                staleEntry.RemovedAtUtc = DateTimeOffset.UtcNow;
-                removedCount++;
+                connection = new HypothesisConnection { LearnerId = learnerId };
+                db.HypothesisConnections.Add(connection);
             }
+            connection.HypothesisUserId = userId;
+            connection.IsEnabled = true;
+            learner.DisplayName = string.IsNullOrWhiteSpace(learner.DisplayName) ? "Learner" : learner.DisplayName;
 
             await db.SaveChangesAsync(cancellationToken);
-            var status = candidates.Count == 0 ? SyncStatus.Empty : SyncStatus.Success;
-            await UpdateConnectionAsync(learnerId, status);
-            await db.SaveChangesAsync(cancellationToken);
-
-            return new SyncResult(status.ToString().ToLowerInvariant(), candidates.Count, created, deduplicated, removedCount, null);
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), true, true, null);
         }
         catch (OperationCanceledException)
         {
             throw;
         }
+        catch (UnauthorizedAccessException)
+        {
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), false, false,
+                "Hypothesis did not authenticate the configured account. Check the API token.");
+        }
         catch (Exception)
         {
-            await UpdateConnectionAsync(learnerId, SyncStatus.Failed);
-            await db.SaveChangesAsync(cancellationToken);
-            return new SyncResult("failed", 0, 0, 0, 0, "Hypothesis synchronization failed.");
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), false, false,
+                "Hypothesis rooms could not be retrieved. Previously discovered rooms remain available.");
         }
     }
 
-    private async Task UpdateConnectionAsync(Guid learnerId, SyncStatus status)
+    public async Task<SyncResult> SyncRoomAsync(Guid learnerId, string? token, string groupId, CancellationToken cancellationToken = default)
     {
-        var connection = await db.HypothesisConnections.FindAsync([learnerId]);
-        if (connection is null)
+        if (string.IsNullOrWhiteSpace(groupId))
+            return Failed("A Hypothesis room must be selected before synchronizing.", groupId);
+        if (string.IsNullOrWhiteSpace(token))
         {
-            connection = new HypothesisConnection { LearnerId = learnerId };
-            db.HypothesisConnections.Add(connection);
+            await MarkRoomFailedAsync(learnerId, groupId, "Hypothesis API token is not configured.", cancellationToken);
+            return Failed("Hypothesis API token is not configured.", groupId);
         }
-        connection.LastSyncStatus = status;
-        if (status == SyncStatus.Success || status == SyncStatus.Empty)
-            connection.LastSuccessfulSyncUtc = DateTimeOffset.UtcNow;
+
+        HypothesisGroupResponse selectedGroup;
+        IReadOnlyList<HypothesisAnnotationResponse> annotations;
+        try
+        {
+            hypothesis.SetApiToken(token);
+            var userId = await hypothesis.GetAuthenticatedUserIdAsync(cancellationToken);
+            var groups = await hypothesis.GetJoinedGroupsAsync(cancellationToken);
+            selectedGroup = groups.FirstOrDefault(x => x.Id.Equals(groupId, StringComparison.Ordinal))
+                ?? throw new RoomNotJoinedException("The selected room is no longer joined to this Hypothesis account.");
+            await EnsureLearnerAsync(learnerId, cancellationToken);
+
+            var connection = await db.HypothesisConnections.FindAsync([learnerId], cancellationToken);
+            if (connection is null)
+            {
+                connection = new HypothesisConnection { LearnerId = learnerId };
+                db.HypothesisConnections.Add(connection);
+            }
+            connection.HypothesisUserId = userId;
+            connection.IsEnabled = true;
+
+            annotations = await hypothesis.SearchAsync(groupId, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (RoomNotJoinedException ex)
+        {
+            var room = await FindRoomAsync(learnerId, groupId, cancellationToken);
+            if (room is not null)
+            {
+                room.IsMember = false;
+                room.LastSyncStatus = SyncStatus.Failed;
+                room.LastSyncMessage = ex.Message;
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            return Failed(ex.Message, groupId, room?.Name);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            await MarkRoomFailedAsync(learnerId, groupId, "Hypothesis did not authenticate the configured account. Check the API token.", cancellationToken);
+            return Failed("Hypothesis did not authenticate the configured account. Check the API token.", groupId);
+        }
+        catch (HttpRequestException)
+        {
+            await MarkRoomFailedAsync(learnerId, groupId, "Hypothesis could not be reached. The last successful import remains available.", cancellationToken);
+            return Failed("Hypothesis could not be reached. The last successful import remains available.", groupId);
+        }
+        catch (Exception)
+        {
+            await MarkRoomFailedAsync(learnerId, groupId, "Hypothesis synchronization failed. The last successful import remains available.", cancellationToken);
+            return Failed("Hypothesis synchronization failed. The last successful import remains available.", groupId);
+        }
+
+        var candidates = annotations
+            .Where(x => x.Tags.Any(t => t.Equals("vocab", StringComparison.OrdinalIgnoreCase)))
+            .Select(x => new
+            {
+                x.Id,
+                Uri = x.Uri ?? string.Empty,
+                Highlight = x.Target
+                    .SelectMany(t => t.Selector)
+                    .Select(s => s.Exact)
+                    .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? x.Text,
+                x.Updated,
+                TagsJson = JsonSerializer.Serialize(x.Tags)
+            })
+            .Where(x => !string.IsNullOrWhiteSpace(x.Highlight))
+            .ToList();
+
+        var roomEntity = await FindRoomAsync(learnerId, groupId, cancellationToken)
+            ?? new HypothesisRoom { LearnerId = learnerId, GroupId = groupId };
+        if (db.Entry(roomEntity).State == EntityState.Detached) db.HypothesisRooms.Add(roomEntity);
+        roomEntity.Name = string.IsNullOrWhiteSpace(selectedGroup.Name) ? groupId : selectedGroup.Name.Trim();
+        roomEntity.GroupType = selectedGroup.Type;
+        roomEntity.IsMember = true;
+        roomEntity.LastMembershipCheckUtc = DateTimeOffset.UtcNow;
+        roomEntity.LastSyncMessage = null;
+
+        var candidateNormalizedTexts = new HashSet<string>(StringComparer.Ordinal);
+        var knownNormalizedTexts = await db.VocabularyEntries
+            .Where(x => x.LearnerId == learnerId && x.GroupId == groupId)
+            .Select(x => x.NormalizedText)
+            .ToHashSetAsync(cancellationToken);
+        var created = 0;
+        var deduplicated = 0;
+
+        foreach (var candidate in candidates)
+        {
+            var display = candidate.Highlight!.Trim();
+            var normalized = TypingRules.Normalize(display);
+            if (string.IsNullOrWhiteSpace(normalized)) continue;
+            candidateNormalizedTexts.Add(normalized);
+
+            var annotation = await db.HypothesisAnnotations.FindAsync([candidate.Id], cancellationToken);
+            if (annotation is null)
+            {
+                db.HypothesisAnnotations.Add(new HypothesisAnnotation
+                {
+                    Id = candidate.Id,
+                    LearnerId = learnerId,
+                    GroupId = groupId,
+                    Uri = candidate.Uri,
+                    HighlightText = display,
+                    TagsJson = candidate.TagsJson,
+                    UpdatedAtUtc = candidate.Updated ?? DateTimeOffset.UtcNow
+                });
+            }
+            else
+            {
+                annotation.LearnerId = learnerId;
+                annotation.GroupId = groupId;
+                annotation.Uri = candidate.Uri;
+                annotation.HighlightText = display;
+                annotation.TagsJson = candidate.TagsJson;
+                annotation.UpdatedAtUtc = candidate.Updated ?? annotation.UpdatedAtUtc;
+                annotation.LastObservedAtUtc = DateTimeOffset.UtcNow;
+            }
+
+            if (!knownNormalizedTexts.Add(normalized))
+            {
+                deduplicated++;
+                var existingEntry = await db.VocabularyEntries.FirstOrDefaultAsync(
+                    x => x.LearnerId == learnerId && x.GroupId == groupId && x.NormalizedText == normalized,
+                    cancellationToken);
+                if (existingEntry is not null && !existingEntry.IsActive)
+                {
+                    existingEntry.IsActive = true;
+                    existingEntry.RemovedAtUtc = null;
+                }
+                continue;
+            }
+
+            db.VocabularyEntries.Add(new VocabularyEntry
+            {
+                LearnerId = learnerId,
+                GroupId = groupId,
+                DisplayText = display,
+                NormalizedText = normalized,
+                IsActive = true
+            });
+            created++;
+        }
+
+        var staleEntries = await db.VocabularyEntries
+            .Where(x => x.LearnerId == learnerId && x.GroupId == groupId && x.IsActive)
+            .ToListAsync(cancellationToken);
+        var removedCount = 0;
+        foreach (var staleEntry in staleEntries)
+        {
+            if (candidateNormalizedTexts.Contains(staleEntry.NormalizedText)) continue;
+            staleEntry.IsActive = false;
+            staleEntry.RemovedAtUtc = DateTimeOffset.UtcNow;
+            removedCount++;
+        }
+
+        roomEntity.LastSyncStatus = candidates.Count == 0 ? SyncStatus.Empty : SyncStatus.Success;
+        roomEntity.LastSuccessfulSyncUtc = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+
+        return new SyncResult(
+            candidates.Count == 0 ? "empty" : "success",
+            candidates.Count,
+            created,
+            deduplicated,
+            removedCount,
+            null,
+            groupId,
+            roomEntity.Name);
     }
+
+    public async Task<IReadOnlyList<HypothesisRoomDto>> GetStoredRoomsAsync(Guid learnerId, CancellationToken cancellationToken = default)
+        => await GetRoomDtosAsync(learnerId, cancellationToken);
+
+    private async Task<Learner> EnsureLearnerAsync(Guid learnerId, CancellationToken cancellationToken)
+    {
+        var learner = await db.Learners.FindAsync([learnerId], cancellationToken);
+        if (learner is not null) return learner;
+        learner = new Learner { Id = learnerId, DisplayName = "Learner" };
+        db.Learners.Add(learner);
+        return learner;
+    }
+
+    private async Task<HypothesisRoom?> FindRoomAsync(Guid learnerId, string groupId, CancellationToken cancellationToken)
+        => await db.HypothesisRooms.FindAsync([learnerId, groupId], cancellationToken);
+
+    private async Task MarkRoomFailedAsync(Guid learnerId, string groupId, string message, CancellationToken cancellationToken)
+    {
+        var room = await FindRoomAsync(learnerId, groupId, cancellationToken);
+        if (room is null) return;
+        room.LastSyncStatus = SyncStatus.Failed;
+        room.LastSyncMessage = message;
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<HypothesisRoomDto>> GetRoomDtosAsync(Guid learnerId, CancellationToken cancellationToken)
+    {
+        var rooms = await db.HypothesisRooms.AsNoTracking()
+            .Where(x => x.LearnerId == learnerId && (x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId))
+            .OrderBy(x => x.Name)
+            .Select(x => new HypothesisRoomDto(
+                x.GroupId,
+                x.Name,
+                x.GroupType,
+                x.IsMember,
+                db.VocabularyEntries.Count(v => v.LearnerId == learnerId && v.GroupId == x.GroupId && v.IsActive),
+                x.LastSyncStatus.ToString().ToLowerInvariant(),
+                x.LastSuccessfulSyncUtc,
+                x.LastSyncMessage))
+            .ToListAsync(cancellationToken);
+        return rooms;
+    }
+
+    private static SyncResult Failed(string message, string? groupId, string? groupName = null)
+        => new("failed", 0, 0, 0, 0, message, groupId, groupName);
+
+    private sealed class RoomNotJoinedException(string message) : Exception(message);
 }

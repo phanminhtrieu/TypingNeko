@@ -6,6 +6,7 @@ public sealed class PracticeSession
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid LearnerId { get; set; }
+    public string? GroupId { get; set; }
     public DateTimeOffset StartedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? CompletedAtUtc { get; set; }
     public SessionStatus Status { get; set; } = SessionStatus.Active;

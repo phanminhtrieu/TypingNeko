@@ -8,6 +8,24 @@ public sealed class HypothesisSearchResponse
     public List<HypothesisAnnotationResponse> Rows { get; set; } = [];
 }
 
+public sealed class HypothesisProfileResponse
+{
+    [JsonPropertyName("userid")]
+    public string? UserId { get; set; }
+}
+
+public sealed class HypothesisGroupResponse
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+    [JsonPropertyName("type")]
+    public string? Type { get; set; }
+    [JsonPropertyName("scoped")]
+    public bool Scoped { get; set; }
+}
+
 public sealed class HypothesisAnnotationResponse
 {
     [JsonPropertyName("id")]

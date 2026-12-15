@@ -27,6 +27,11 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("GroupId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset>("LastObservedAtUtc")
                         .HasColumnType("TEXT");
 
@@ -61,12 +66,6 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                     b.Property<bool>("IsEnabled")
                         .HasColumnType("INTEGER");
 
-                    b.Property<DateTimeOffset?>("LastSuccessfulSyncUtc")
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("LastSyncStatus")
-                        .HasColumnType("INTEGER");
-
                     b.HasKey("LearnerId");
 
                     b.ToTable("HypothesisConnections");
@@ -91,6 +90,45 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Learners");
+                });
+
+            modelBuilder.Entity("TypingNeko.Domain.Entities.HypothesisRoom", b =>
+                {
+                    b.Property<Guid>("LearnerId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GroupId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsMember")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset?>("LastMembershipCheckUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset?>("LastSuccessfulSyncUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastSyncMessage")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("LastSyncStatus")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GroupType")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("LearnerId", "GroupId");
+
+                    b.ToTable("HypothesisRooms");
                 });
 
             modelBuilder.Entity("TypingNeko.Domain.Entities.PracticeAttempt", b =>
@@ -158,6 +196,10 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("LearnerId")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("GroupId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset>("StartedAtUtc")
                         .HasColumnType("TEXT");
 
@@ -198,6 +240,11 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("LearnerId")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("GroupId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("NormalizedText")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -208,7 +255,7 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("LearnerId", "NormalizedText")
+                    b.HasIndex("LearnerId", "GroupId", "NormalizedText")
                         .IsUnique();
 
                     b.ToTable("VocabularyEntries");
