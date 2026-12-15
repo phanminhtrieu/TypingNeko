@@ -21,9 +21,11 @@ public sealed class PracticeProgressService(TypingNekoDbContext db)
 
     public async Task<decimal> GetLatestWordAccuracyAsync(Guid learnerId, Guid entryId)
     {
-        var attempts = await db.PracticeAttempts.AsNoTracking()
-            .Where(x => x.VocabularyEntryId == entryId)
-            .Select(x => new { x.AccuracyPercent, x.StartedAtUtc })
+        var attempts = await (
+            from attempt in db.PracticeAttempts.AsNoTracking()
+            join session in db.PracticeSessions.AsNoTracking() on attempt.SessionId equals session.Id
+            where attempt.VocabularyEntryId == entryId && session.LearnerId == learnerId
+            select new { attempt.AccuracyPercent, attempt.StartedAtUtc })
             .ToListAsync();
 
         return attempts

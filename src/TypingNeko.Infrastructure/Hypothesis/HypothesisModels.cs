@@ -5,7 +5,7 @@ namespace TypingNeko.Infrastructure.Hypothesis;
 public sealed class HypothesisSearchResponse
 {
     [JsonPropertyName("rows")]
-    public List<HypothesisAnnotationResponse> Rows { get; set; } = [];
+    public List<HypothesisAnnotationResponse>? Rows { get; set; } = [];
 }
 
 public sealed class HypothesisProfileResponse

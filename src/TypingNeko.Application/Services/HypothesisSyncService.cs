@@ -16,14 +16,13 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
         if (string.IsNullOrWhiteSpace(token))
         {
             return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), false, false,
-                "Hypothesis API token is not configured.");
+                "Hypothesis is not connected. Saved rooms and vocabulary remain available.");
         }
 
         try
         {
-            hypothesis.SetApiToken(token);
-            var userId = await hypothesis.GetAuthenticatedUserIdAsync(cancellationToken);
-            var groups = await hypothesis.GetJoinedGroupsAsync(cancellationToken);
+            var userId = await hypothesis.GetAuthenticatedUserIdAsync(token, cancellationToken);
+            var groups = await hypothesis.GetJoinedGroupsAsync(token, cancellationToken);
             var learner = await EnsureLearnerAsync(learnerId, cancellationToken);
             var now = DateTimeOffset.UtcNow;
 
@@ -75,23 +74,27 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
         }
     }
 
-    public async Task<SyncResult> SyncRoomAsync(Guid learnerId, string? token, string groupId, CancellationToken cancellationToken = default)
+    public async Task<SyncResult> SyncRoomAsync(
+        Guid learnerId,
+        string? token,
+        string groupId,
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<string>? vocabularyTags = null)
     {
         if (string.IsNullOrWhiteSpace(groupId))
             return Failed("A Hypothesis room must be selected before synchronizing.", groupId);
         if (string.IsNullOrWhiteSpace(token))
         {
             await MarkRoomFailedAsync(learnerId, groupId, "Hypothesis API token is not configured.", cancellationToken);
-            return Failed("Hypothesis API token is not configured.", groupId);
+            return Failed("Hypothesis is not connected.", groupId);
         }
 
         HypothesisGroupResponse selectedGroup;
         IReadOnlyList<HypothesisAnnotationResponse> annotations;
         try
         {
-            hypothesis.SetApiToken(token);
-            var userId = await hypothesis.GetAuthenticatedUserIdAsync(cancellationToken);
-            var groups = await hypothesis.GetJoinedGroupsAsync(cancellationToken);
+            var userId = await hypothesis.GetAuthenticatedUserIdAsync(token, cancellationToken);
+            var groups = await hypothesis.GetJoinedGroupsAsync(token, cancellationToken);
             selectedGroup = groups.FirstOrDefault(x => x.Id.Equals(groupId, StringComparison.Ordinal))
                 ?? throw new RoomNotJoinedException("The selected room is no longer joined to this Hypothesis account.");
             await EnsureLearnerAsync(learnerId, cancellationToken);
@@ -105,7 +108,7 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
             connection.HypothesisUserId = userId;
             connection.IsEnabled = true;
 
-            annotations = await hypothesis.SearchAsync(groupId, cancellationToken);
+            annotations = await hypothesis.SearchAsync(token, groupId, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -139,8 +142,13 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
             return Failed("Hypothesis synchronization failed. The last successful import remains available.", groupId);
         }
 
+        var eligibleTags = vocabularyTags is null
+            ? new HashSet<string>(["vocab"], StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(vocabularyTags.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()), StringComparer.OrdinalIgnoreCase);
         var candidates = annotations
-            .Where(x => x.Tags.Any(t => t.Equals("vocab", StringComparison.OrdinalIgnoreCase)))
+            .Where(x => x.Tags.Any(tag => eligibleTags.Contains(tag.Trim())))
+            .GroupBy(x => x.Id, StringComparer.Ordinal)
+            .Select(x => x.First())
             .Select(x => new
             {
                 x.Id,

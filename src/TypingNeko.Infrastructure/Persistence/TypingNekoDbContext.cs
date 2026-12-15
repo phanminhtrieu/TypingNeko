@@ -15,7 +15,14 @@ public sealed class TypingNekoDbContext(DbContextOptions<TypingNekoDbContext> op
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        modelBuilder.Entity<Learner>().HasKey(x => x.Id);
+        modelBuilder.Entity<Learner>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.GoogleSubject).HasMaxLength(255);
+            entity.Property(x => x.GoogleEmail).HasMaxLength(320);
+            entity.Property(x => x.VocabularyTagsJson);
+            entity.HasIndex(x => x.GoogleSubject).IsUnique();
+        });
         modelBuilder.Entity<HypothesisConnection>().HasKey(x => x.LearnerId);
         modelBuilder.Entity<HypothesisRoom>(entity =>
         {

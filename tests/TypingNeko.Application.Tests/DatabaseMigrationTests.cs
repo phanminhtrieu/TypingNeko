@@ -36,9 +36,32 @@ public sealed class DatabaseMigrationTests
 
         var entry = await db.VocabularyEntries.SingleAsync();
         var session = await db.PracticeSessions.SingleAsync();
+        var learner = await db.Learners.SingleAsync();
         Assert.Equal(HypothesisRoom.LegacyGroupId, entry.GroupId);
         Assert.True(entry.IsActive);
         Assert.Null(session.GroupId);
         Assert.Equal(sessionId, session.Id);
+        Assert.Null(learner.GoogleSubject);
+        Assert.Null(learner.GoogleEmail);
+        Assert.Equal("[\"vocab\"]", learner.VocabularyTagsJson);
+    }
+
+    [Fact]
+    public void PostgreSqlMigrationAssembly_ContainsGoogleAndWorkspaceSettingsMigrations()
+    {
+        var options = new DbContextOptionsBuilder<TypingNekoDbContext>()
+            .UseNpgsql("Host=localhost;Database=typingneko;Username=test;Password=test", postgres =>
+                postgres.MigrationsAssembly("TypingNeko.Infrastructure.PostgresMigrations"))
+            .Options;
+        using var db = new TypingNekoDbContext(options);
+        var migrationIds = db.GetService<IMigrationsAssembly>().Migrations.Keys.ToArray();
+        var model = db.Model.FindEntityType(typeof(Learner))!;
+
+        Assert.Contains("20261215170000_GoogleUserIdentity", migrationIds);
+        Assert.Contains("20261215171000_HypothesisConnectionCredentials", migrationIds);
+        Assert.Contains("20261215172000_LearnerVocabularyTags", migrationIds);
+        Assert.NotNull(model.FindProperty(nameof(Learner.GoogleSubject)));
+        Assert.NotNull(model.FindProperty(nameof(Learner.VocabularyTagsJson)));
+        Assert.NotNull(db.Model.FindEntityType(typeof(HypothesisConnection))!.FindProperty(nameof(HypothesisConnection.ProtectedApiToken)));
     }
 }

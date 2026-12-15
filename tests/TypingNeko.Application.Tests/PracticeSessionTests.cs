@@ -19,9 +19,11 @@ public sealed class PracticeSessionTests
         await db.Database.OpenConnectionAsync();
         await db.Database.EnsureCreatedAsync();
         var learnerId = Guid.NewGuid();
+        var otherLearnerId = Guid.NewGuid();
         var roomAEntry = NewEntry(learnerId, "room-a", "resilience");
         var roomBEntry = NewEntry(learnerId, "room-b", "serendipity");
-        db.VocabularyEntries.AddRange(roomAEntry, roomBEntry);
+        var otherLearnerEntry = NewEntry(otherLearnerId, "room-a", "private word");
+        db.VocabularyEntries.AddRange(roomAEntry, roomBEntry, otherLearnerEntry);
         await db.SaveChangesAsync();
         var service = new PracticeSessionService(db);
 
@@ -31,6 +33,12 @@ public sealed class PracticeSessionTests
         Assert.Equal("room-a", (await db.PracticeSessions.SingleAsync()).GroupId);
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => service.StartAsync(learnerId, "room-a", [roomAEntry.Id, roomBEntry.Id]));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.StartAsync(learnerId, "room-a", [otherLearnerEntry.Id]));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.SubmitAttemptAsync(session.SessionId, learnerId, otherLearnerEntry.Id, "private word"));
     }
 
     private static VocabularyEntry NewEntry(Guid learnerId, string groupId, string text) => new()
