@@ -19,6 +19,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
 var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
+var googleRedirectUri = builder.Configuration["Authentication:Google:RedirectUri"];
 var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) &&
                        !string.IsNullOrWhiteSpace(googleClientSecret);
 
@@ -71,6 +72,15 @@ if (googleConfigured)
         options.Scope.Add("email");
         options.Scope.Add("profile");
         options.TokenValidationParameters.NameClaimType = "name";
+        options.Events.OnRedirectToIdentityProvider = context =>
+        {
+            if (!string.IsNullOrWhiteSpace(googleRedirectUri))
+            {
+                context.ProtocolMessage.RedirectUri = googleRedirectUri;
+            }
+
+            return Task.CompletedTask;
+        };
         options.Events.OnTokenValidated = context =>
         {
             if (string.IsNullOrWhiteSpace(context.Principal?.FindFirst("sub")?.Value))
