@@ -113,11 +113,19 @@ Directory.CreateDirectory(dataProtectionKeysPath);
 var dataProtectionBuilder = builder.Services.AddDataProtection()
     .SetApplicationName("TypingNeko")
     .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
+var certificateBase64 = builder.Configuration["DataProtection:CertificateBase64"];
 var certificatePath = builder.Configuration["DataProtection:CertificatePath"];
-if (!string.IsNullOrWhiteSpace(certificatePath))
+if (!string.IsNullOrWhiteSpace(certificateBase64) || !string.IsNullOrWhiteSpace(certificatePath))
 {
     var certificatePassword = builder.Configuration["DataProtection:CertificatePassword"];
-    var certificate = X509CertificateLoader.LoadPkcs12FromFile(certificatePath, certificatePassword);
+    if (string.IsNullOrWhiteSpace(certificatePassword))
+    {
+        throw new InvalidOperationException("DataProtection:CertificatePassword is required when a Data Protection certificate is configured.");
+    }
+
+    var certificate = !string.IsNullOrWhiteSpace(certificateBase64)
+        ? X509CertificateLoader.LoadPkcs12(Convert.FromBase64String(certificateBase64), certificatePassword)
+        : X509CertificateLoader.LoadPkcs12FromFile(certificatePath!, certificatePassword);
     if (!certificate.HasPrivateKey)
     {
         throw new InvalidOperationException("The Data Protection certificate must include its private key.");
@@ -127,7 +135,7 @@ if (!string.IsNullOrWhiteSpace(certificatePath))
 else if (builder.Environment.IsProduction())
 {
     throw new InvalidOperationException(
-        "Production requires DataProtection:CertificatePath and a protected key ring for stored Hypothesis credentials.");
+    "Production requires DataProtection:CertificateBase64 or DataProtection:CertificatePath and a protected key ring for stored Hypothesis credentials.");
 }
 
 var neonDatabaseUrl = builder.Configuration["DATABASE_URL"];
