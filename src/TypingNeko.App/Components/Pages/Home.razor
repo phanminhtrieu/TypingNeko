@@ -1,9 +1,12 @@
 @page "/"
+@attribute [Authorize]
 @rendermode InteractiveServer
 @using TypingNeko.Application.Contracts
 @using TypingNeko.Domain.Entities
 @inject HypothesisSyncService SyncService
-@inject IConfiguration Configuration
+@inject HypothesisAccountService AccountService
+@inject VocabularyTagService TagService
+@inject CurrentWorkspaceAccessor Workspace
 
 <PageTitle>TypingNeko</PageTitle>
 
@@ -107,7 +110,7 @@
 </main>
 
 @code {
-    private static readonly Guid LearnerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private Guid LearnerId;
     private IReadOnlyList<HypothesisRoomDto> rooms = [];
     private readonly HashSet<string> syncingGroupIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SyncResult> syncResults = new(StringComparer.Ordinal);
@@ -118,12 +121,17 @@
     private IReadOnlyList<HypothesisRoomDto> joinedRooms => rooms.Where(x => x.IsMember && x.GroupId != HypothesisRoom.LegacyGroupId).ToList();
     private HypothesisRoomDto? legacyRoom => rooms.FirstOrDefault(x => x.GroupId == HypothesisRoom.LegacyGroupId);
 
-    protected override async Task OnInitializedAsync() => await LoadRoomsAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        LearnerId = await Workspace.GetLearnerIdAsync();
+        await LoadRoomsAsync();
+    }
 
     private async Task LoadRoomsAsync()
     {
         isLoading = true;
-        var result = await SyncService.GetRoomsAsync(LearnerId, Configuration["Hypothesis:ApiToken"]);
+        var token = await AccountService.GetActiveCredentialAsync(LearnerId);
+        var result = await SyncService.GetRoomsAsync(LearnerId, token);
         rooms = result.Rooms;
         roomsAvailable = result.IsAvailable;
         roomMessage = result.Message;
@@ -136,7 +144,9 @@
         syncResults.Remove(groupId);
         try
         {
-            var result = await SyncService.SyncRoomAsync(LearnerId, Configuration["Hypothesis:ApiToken"], groupId);
+            var token = await AccountService.GetActiveCredentialAsync(LearnerId);
+            var tags = await TagService.GetTagsAsync(LearnerId);
+            var result = await SyncService.SyncRoomAsync(LearnerId, token, groupId, vocabularyTags: tags);
             syncResults[groupId] = result;
             rooms = await SyncService.GetStoredRoomsAsync(LearnerId);
             roomsAvailable = true;
@@ -160,7 +170,7 @@
         => result.Status switch
         {
             "success" => $"{result.CreatedCount} new words added; {result.DeduplicatedCount} duplicates skipped.",
-            "empty" => "No vocab-tagged highlights found in this room.",
+            "empty" => "No highlights with your configured tags were found in this room.",
             _ => result.Message ?? "This room could not be synchronized. Its last successful words are still available."
         };
 }

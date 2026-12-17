@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection" Version="10.0.16" />
     <ProjectReference Include="..\TypingNeko.Domain\TypingNeko.Domain.csproj" />
     <ProjectReference Include="..\TypingNeko.Infrastructure\TypingNeko.Infrastructure.csproj" />
   </ItemGroup>

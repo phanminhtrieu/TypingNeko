@@ -1,9 +1,12 @@
 using System.Net;
 using System.Text;
 using Bunit;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using TypingNeko.App.Authentication;
 using TypingNeko.App.Components.Pages;
 using TypingNeko.Application.Services;
 using TypingNeko.Infrastructure.Hypothesis;
@@ -31,13 +34,22 @@ public sealed class ComponentsTests
         await db.Database.EnsureCreatedAsync();
 
         using var context = new BunitContext();
-        context.Services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Hypothesis:ApiToken"] = "test-token" })
-            .Build());
+        var learnerId = Guid.NewGuid();
+        db.Learners.Add(new TypingNeko.Domain.Entities.Learner { Id = learnerId, GoogleSubject = "test-subject" });
+        await db.SaveChangesAsync();
+        context.Services.AddAuthorizationCore();
+        context.Services.AddScoped<AuthenticationStateProvider>(_ => new FakeAuthenticationStateProvider(learnerId));
+        context.Services.AddScoped<CurrentWorkspaceAccessor>();
         context.Services.AddScoped(_ => db);
         var http = new HttpClient(new RoomListHandler()) { BaseAddress = new Uri("https://hypothes.is/api/") };
-        context.Services.AddScoped(_ => new HypothesisApiClient(http));
+        var api = new HypothesisApiClient(http);
+        var dataProtection = new EphemeralDataProtectionProvider();
+        context.Services.AddSingleton<IDataProtectionProvider>(dataProtection);
+        context.Services.AddScoped(_ => api);
+        context.Services.AddScoped<HypothesisAccountService>();
+        context.Services.AddScoped<VocabularyTagService>();
         context.Services.AddScoped<HypothesisSyncService>();
+        await new HypothesisAccountService(db, api, dataProtection).ConnectAsync(learnerId, "test-token");
 
         var cut = context.Render<Home>();
 
@@ -47,15 +59,21 @@ public sealed class ComponentsTests
         Assert.Equal(2, cut.FindAll("button").Count(button => button.TextContent.Contains("Sync this room", StringComparison.Ordinal)));
         Assert.DoesNotContain("Sync all", cut.Markup, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Sync from Hypothesis", cut.Markup, StringComparison.OrdinalIgnoreCase);
+
+        await cut.Find("article.room-card button.primary-button").ClickAsync();
+        Assert.Contains("No highlights with your configured tags", cut.Markup, StringComparison.Ordinal);
     }
 
     private sealed class RoomListHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var body = request.RequestUri!.AbsolutePath.EndsWith("/profile/groups", StringComparison.Ordinal)
+            var path = request.RequestUri!.AbsolutePath;
+            var body = path.EndsWith("/profile/groups", StringComparison.Ordinal)
                 ? "[{\"id\":\"room-a\",\"name\":\"Room A\"},{\"id\":\"room-b\",\"name\":\"Room B\"}]"
-                : "{\"userid\":\"acct:test@example.org\"}";
+                : path.EndsWith("/profile", StringComparison.Ordinal)
+                    ? "{\"userid\":\"acct:test@example.org\"}"
+                    : "{\"rows\":[]}";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")

@@ -3,9 +3,21 @@
 </div>
 
 <nav class="main-nav" aria-label="Primary navigation">
-    <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
-    <NavLink href="vocabulary">Vocabulary</NavLink>
-    <NavLink href="typing">Practice</NavLink>
-    <NavLink href="progress">Progress</NavLink>
+    <AuthorizeView>
+        <Authorized Context="authState">
+            <NavLink href="" Match="NavLinkMatch.All">Dashboard</NavLink>
+            <NavLink href="vocabulary">Vocabulary</NavLink>
+            <NavLink href="typing">Practice</NavLink>
+            <NavLink href="progress">Progress</NavLink>
+            <NavLink href="settings">Settings</NavLink>
+            <span class="nav-user">@authState.User.Identity?.Name</span>
+            <form method="post" action="/auth/logout" class="nav-signout-form">
+                <button type="submit" class="text-button">Sign out</button>
+            </form>
+        </Authorized>
+        <NotAuthorized>
+            <a class="primary-button" href="/auth/login?returnUrl=%2F">Sign in with Google</a>
+        </NotAuthorized>
+    </AuthorizeView>
 </nav>
 

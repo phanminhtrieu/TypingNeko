@@ -11,18 +11,23 @@ dotnet run --project src/TypingNeko.App/TypingNeko.App.csproj
 
 Open the HTTPS URL printed by ASP.NET Core.
 
+## Configure Google sign-in
+
+Create a Google OAuth client for a web application and register the production HTTPS redirect URI ending in `/signin-oidc` (and the exact localhost callback used for development). Supply `Authentication:Google:ClientId` and `Authentication:Google:ClientSecret` through User Secrets for development and deployment secrets in production. Do not commit either value.
+
+Any Google account can create a private TypingNeko workspace. Each workspace owns its Hypothesis connection, tags, rooms, vocabulary, and practice history.
+
+### Preserve existing local data
+
+Before exposing a database that already contains the legacy single-user workspace, set `Google:LegacyDataOwnerEmail` to that owner's Google email. Sign in with the matching verified Google account once to bind the legacy workspace to its stable Google identity, then remove the setting. Do not leave this bootstrap value configured after ownership binding. If it is not configured, existing legacy data remains inaccessible rather than being assigned to the first public sign-in.
+
 ## Configure Hypothesis
 
-Create a Hypothesis API token with permission to read your profile, joined groups, and their annotations:
-
-```powershell
-dotnet user-secrets init --project src/TypingNeko.App/TypingNeko.App.csproj
-dotnet user-secrets set "Hypothesis:ApiToken" "YOUR_TOKEN" --project src/TypingNeko.App/TypingNeko.App.csproj
-```
+After signing in with Google, connect your own Hypothesis API key from Settings. The key must be able to read your profile, joined groups, and their annotations. TypingNeko verifies the key, protects it for your workspace, and never displays it again after submission.
 
 The dashboard lists rooms returned for your authenticated Hypothesis account. Sync rooms individually from their dashboard cards; TypingNeko does not sync all rooms together. Select a room's Vocabulary or Practice action to keep words scoped to that room.
 
-In a joined Hypothesis room, highlight a word and add the tag `vocab`, then sync that room from the dashboard. The legacy `Hypothesis:GroupId` setting is optional and is used only to assign existing unscoped local vocabulary during migration; it does not trigger a sync.
+In a joined Hypothesis room, highlight a word and add one of your configured vocabulary tags (initially `vocab`), then sync that room from the dashboard. The legacy `Hypothesis:ApiToken` setting is not used as a fallback; remove it after connecting through Settings. The legacy `Hypothesis:GroupId` setting only supports assigning existing unscoped data during migration and does not trigger a sync.
 
 ## Test
 
@@ -32,7 +37,7 @@ dotnet test TypingNeko.slnx
 
 ## Data
 
-The MVP stores data in `src/TypingNeko.App/Data/typingneko.db`. Hypothesis credentials are read from configuration and should not be committed.
+The app stores local-development data in `src/TypingNeko.App/Data/typingneko.db`; deployed instances can use PostgreSQL. Hypothesis credentials are stored per workspace as protected values. Production deployments must mount a durable, access-restricted directory and set `DataProtection:KeysPath` to it, plus provide `DataProtection:CertificatePath` and `DataProtection:CertificatePassword` so key-ring files are encrypted at rest. The certificate file must be provisioned through deployment secrets or a secret mount, not committed to the repository. Losing the key ring requires affected users to reconnect their Hypothesis accounts.
 
 ## Deploy with Neon
 

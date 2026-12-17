@@ -65,11 +65,20 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("ConnectedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("HypothesisUserId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProtectedApiToken")
                         .HasColumnType("text");
 
                     b.Property<bool>("IsEnabled")
                         .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.HasKey("LearnerId");
 
@@ -123,6 +132,17 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("GoogleEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
+
+                    b.Property<string>("GoogleSubject")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("VocabularyTagsJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("DisplayName")
                         .IsRequired()
                         .HasColumnType("text");
@@ -131,6 +151,9 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("GoogleSubject")
+                        .IsUnique();
 
                     b.ToTable("Learners");
                 });

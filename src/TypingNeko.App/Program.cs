@@ -1,5 +1,14 @@
+using System.Security.Claims;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Npgsql;
+using TypingNeko.App.Authentication;
 using TypingNeko.App.Components;
 using TypingNeko.Application.Services;
 using TypingNeko.Domain.Entities;
@@ -8,9 +17,83 @@ using TypingNeko.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Add services to the container.
+var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
+var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
+var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) &&
+                       !string.IsNullOrWhiteSpace(googleClientSecret);
+
+if (builder.Environment.IsProduction() && !googleConfigured)
+{
+    throw new InvalidOperationException("Production requires Google OAuth client ID and client secret configuration.");
+}
+
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+builder.Services.AddCascadingAuthenticationState();
+
+var authenticationBuilder = builder.Services.AddAuthentication(options =>
+{
+    options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+    options.DefaultAuthenticateScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+    options.DefaultSignInScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+    options.DefaultChallengeScheme = googleConfigured
+        ? OpenIdConnectDefaults.AuthenticationScheme
+        : CookieAuthenticationDefaults.AuthenticationScheme;
+});
+
+authenticationBuilder.AddCookie(CookieAuthenticationDefaults.AuthenticationScheme, options =>
+{
+    options.Cookie.Name = "TypingNeko.Auth";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.IsEssential = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
+    options.SlidingExpiration = true;
+    options.LoginPath = "/auth/login";
+});
+
+if (googleConfigured)
+{
+    authenticationBuilder.AddOpenIdConnect(OpenIdConnectDefaults.AuthenticationScheme, options =>
+    {
+        options.Authority = "https://accounts.google.com";
+        options.ClientId = googleClientId!;
+        options.ClientSecret = googleClientSecret!;
+        options.CallbackPath = "/signin-oidc";
+        options.ResponseType = OpenIdConnectResponseType.Code;
+        options.UsePkce = true;
+        options.SaveTokens = false;
+        options.MapInboundClaims = false;
+        options.Scope.Clear();
+        options.Scope.Add("openid");
+        options.Scope.Add("email");
+        options.Scope.Add("profile");
+        options.TokenValidationParameters.NameClaimType = "name";
+        options.Events.OnTokenValidated = context =>
+        {
+            if (string.IsNullOrWhiteSpace(context.Principal?.FindFirst("sub")?.Value))
+            {
+                context.Fail("Google did not provide a stable account subject.");
+            }
+
+            return Task.CompletedTask;
+        };
+        options.Events.OnRemoteFailure = context =>
+        {
+            context.HandleResponse();
+            context.Response.Redirect("/sign-in/error");
+            return Task.CompletedTask;
+        };
+    });
+}
+
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .RequireClaim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim)
+        .Build());
 
 if (builder.Environment.IsDevelopment())
 {
@@ -21,6 +104,31 @@ if (builder.Environment.IsDevelopment())
 var dataDirectory = Path.Combine(builder.Environment.ContentRootPath, "Data");
 Directory.CreateDirectory(dataDirectory);
 var connectionString = $"Data Source={Path.Combine(dataDirectory, "typingneko.db")}";
+var dataProtectionKeysPath = builder.Configuration["DataProtection:KeysPath"];
+if (string.IsNullOrWhiteSpace(dataProtectionKeysPath))
+{
+    dataProtectionKeysPath = Path.Combine(dataDirectory, "DataProtectionKeys");
+}
+Directory.CreateDirectory(dataProtectionKeysPath);
+var dataProtectionBuilder = builder.Services.AddDataProtection()
+    .SetApplicationName("TypingNeko")
+    .PersistKeysToFileSystem(new DirectoryInfo(dataProtectionKeysPath));
+var certificatePath = builder.Configuration["DataProtection:CertificatePath"];
+if (!string.IsNullOrWhiteSpace(certificatePath))
+{
+    var certificatePassword = builder.Configuration["DataProtection:CertificatePassword"];
+    var certificate = X509CertificateLoader.LoadPkcs12FromFile(certificatePath, certificatePassword);
+    if (!certificate.HasPrivateKey)
+    {
+        throw new InvalidOperationException("The Data Protection certificate must include its private key.");
+    }
+    dataProtectionBuilder.ProtectKeysWithCertificate(certificate);
+}
+else if (builder.Environment.IsProduction())
+{
+    throw new InvalidOperationException(
+        "Production requires DataProtection:CertificatePath and a protected key ring for stored Hypothesis credentials.");
+}
 
 var neonDatabaseUrl = builder.Configuration["DATABASE_URL"];
 if (string.IsNullOrWhiteSpace(neonDatabaseUrl))
@@ -39,11 +147,17 @@ else
         options.UseNpgsql(postgresConnectionString, postgres =>
             postgres.MigrationsAssembly("TypingNeko.Infrastructure.PostgresMigrations")));
 }
+
 builder.Services.AddHttpClient<HypothesisApiClient>(client =>
 {
     client.BaseAddress = new Uri("https://hypothes.is/api/");
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+builder.Services.AddScoped<GoogleWorkspaceService>();
+builder.Services.AddScoped<CurrentWorkspaceAccessor>();
+builder.Services.AddScoped<HypothesisAccountService>();
+builder.Services.AddScoped<VocabularyTagService>();
+builder.Services.AddTransient<IClaimsTransformation, GoogleWorkspaceClaimsTransformation>();
 builder.Services.AddScoped<HypothesisSyncService>();
 builder.Services.AddScoped<VocabularyService>();
 builder.Services.AddScoped<PracticeSessionService>();
@@ -56,77 +170,179 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<TypingNekoDbContext>();
     await db.Database.MigrateAsync();
 
-    const string learnerIdText = "11111111-1111-1111-1111-111111111111";
-    var learnerId = Guid.Parse(learnerIdText);
-    if (!await db.Learners.AnyAsync(x => x.Id == learnerId))
+    var legacyLearnerId = Learner.LegacyLearnerId;
+    var legacyLearner = await db.Learners.FindAsync(legacyLearnerId);
+    if (legacyLearner is not null)
     {
-        db.Learners.Add(new Learner { Id = learnerId, DisplayName = "Local Learner" });
+        var configuredGroupId = app.Configuration["Hypothesis:GroupId"];
+        var legacyGroupId = HypothesisRoom.LegacyGroupId;
+        var targetGroupId = string.IsNullOrWhiteSpace(configuredGroupId) ? legacyGroupId : configuredGroupId.Trim();
+        var room = await db.HypothesisRooms.FindAsync(legacyLearnerId, targetGroupId);
+        if (room is null)
+        {
+            room = new HypothesisRoom
+            {
+                LearnerId = legacyLearnerId,
+                GroupId = targetGroupId,
+                Name = targetGroupId == legacyGroupId ? "Legacy vocabulary" : targetGroupId
+            };
+            db.HypothesisRooms.Add(room);
+        }
+
+        await db.VocabularyEntries
+            .Where(x => x.LearnerId == legacyLearnerId && x.GroupId == legacyGroupId && targetGroupId != legacyGroupId)
+            .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.GroupId, targetGroupId));
+        await db.HypothesisAnnotations
+            .Where(x => x.LearnerId == legacyLearnerId && x.GroupId == legacyGroupId && targetGroupId != legacyGroupId)
+            .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.GroupId, targetGroupId));
         await db.SaveChangesAsync();
     }
-
-    var configuredGroupId = app.Configuration["Hypothesis:GroupId"];
-    var legacyGroupId = TypingNeko.Domain.Entities.HypothesisRoom.LegacyGroupId;
-    var targetGroupId = string.IsNullOrWhiteSpace(configuredGroupId) ? legacyGroupId : configuredGroupId.Trim();
-    var room = await db.HypothesisRooms.FindAsync(learnerId, targetGroupId);
-    if (room is null)
-    {
-        room = new TypingNeko.Domain.Entities.HypothesisRoom
-        {
-            LearnerId = learnerId,
-            GroupId = targetGroupId,
-            Name = targetGroupId == legacyGroupId ? "Legacy vocabulary" : targetGroupId
-        };
-        db.HypothesisRooms.Add(room);
-    }
-
-    await db.VocabularyEntries
-        .Where(x => x.LearnerId == learnerId && x.GroupId == legacyGroupId && targetGroupId != legacyGroupId)
-        .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.GroupId, targetGroupId));
-    await db.HypothesisAnnotations
-        .Where(x => x.LearnerId == learnerId && x.GroupId == legacyGroupId && targetGroupId != legacyGroupId)
-        .ExecuteUpdateAsync(updates => updates.SetProperty(x => x.GroupId, targetGroupId));
-    await db.SaveChangesAsync();
 }
 
-// Configure the HTTP request pipeline.
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
-    // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
 app.UseHttpsRedirection();
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseAntiforgery();
-app.MapStaticAssets();
+app.MapStaticAssets().AllowAnonymous();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
-app.MapGet("/api/hypothesis/rooms", async (HypothesisSyncService sync, IConfiguration config) =>
+app.MapGet("/auth/login", async (HttpContext httpContext, GoogleWorkspaceService workspaces, IConfiguration config, string? returnUrl) =>
+{
+    if (app.Environment.IsDevelopment() && !googleConfigured)
+    {
+        var subject = "development-google-subject";
+        var email = "local@typingneko.test";
+        var workspace = await workspaces.GetOrCreateAsync(subject, email, true, config["Google:LegacyDataOwnerEmail"]);
+        var claims = new[]
+        {
+            new Claim("sub", subject),
+            new Claim("email", email),
+            new Claim("email_verified", "true"),
+            new Claim(ClaimTypes.Name, "Local Developer"),
+            new Claim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
+        };
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
+        await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal);
+        return Results.Redirect(SafeReturnUrl(returnUrl));
+    }
+
+    var properties = new AuthenticationProperties { RedirectUri = SafeReturnUrl(returnUrl) };
+    return Results.Challenge(properties, [OpenIdConnectDefaults.AuthenticationScheme]);
+}).AllowAnonymous();
+
+app.MapPost("/auth/logout", () =>
+    Results.SignOut(
+        new AuthenticationProperties { RedirectUri = "/" },
+        [CookieAuthenticationDefaults.AuthenticationScheme]));
+
+app.MapGet("/api/hypothesis/connection", async (ClaimsPrincipal user, HypothesisAccountService accounts) =>
+    Results.Ok(await accounts.GetStatusAsync(GetWorkspaceId(user))))
+    .RequireAuthorization();
+
+app.MapPut("/api/hypothesis/connection", async Task<IResult> (ConnectHypothesisRequest request, ClaimsPrincipal user, HypothesisAccountService accounts) =>
+{
+    try
+    {
+        return Results.Ok(await accounts.ConnectAsync(GetWorkspaceId(user), request.ApiKey));
+    }
+    catch (UnauthorizedAccessException)
+    {
+        return Results.BadRequest(new { message = "Hypothesis did not verify that API key." });
+    }
+    catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+    {
+        return Results.BadRequest(new { message = "Hypothesis rejected that API key." });
+    }
+    catch (HttpRequestException)
+    {
+        return Results.Json(new { message = "Hypothesis could not be reached. Your existing connection, if any, is unchanged." }, statusCode: StatusCodes.Status502BadGateway);
+    }
+})
+    .RequireAuthorization();
+
+app.MapDelete("/api/hypothesis/connection", async Task<IResult> (ClaimsPrincipal user, HypothesisAccountService accounts) =>
+{
+    await accounts.DisconnectAsync(GetWorkspaceId(user));
+    return Results.NoContent();
+})
+    .RequireAuthorization();
+
+app.MapGet("/api/vocabulary-tags", async (ClaimsPrincipal user, VocabularyTagService tags) =>
+    Results.Ok(await tags.GetTagsAsync(GetWorkspaceId(user))))
+    .RequireAuthorization();
+
+app.MapPost("/api/vocabulary-tags", async Task<IResult> (UpdateVocabularyTagRequest request, ClaimsPrincipal user, VocabularyTagService tags) =>
+{
+    try
+    {
+        return Results.Ok(await tags.AddAsync(GetWorkspaceId(user), request.Name));
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.BadRequest(new { message = ex.Message });
+    }
+})
+    .RequireAuthorization();
+
+app.MapPut("/api/vocabulary-tags/{index:int}", async Task<IResult> (int index, UpdateVocabularyTagRequest request, ClaimsPrincipal user, VocabularyTagService tags) =>
+{
+    try
+    {
+        return Results.Ok(await tags.UpdateAsync(GetWorkspaceId(user), index, request.Name));
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.BadRequest(new { message = ex.Message });
+    }
+})
+    .RequireAuthorization();
+
+app.MapDelete("/api/vocabulary-tags/{index:int}", async Task<IResult> (int index, ClaimsPrincipal user, VocabularyTagService tags) =>
+{
+    try
+    {
+        return Results.Ok(await tags.DeleteAsync(GetWorkspaceId(user), index));
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.BadRequest(new { message = ex.Message });
+    }
+})
+    .RequireAuthorization();
+
+app.MapGet("/api/hypothesis/rooms", async (ClaimsPrincipal user, HypothesisSyncService sync, HypothesisAccountService accounts) =>
 {
     var result = await sync.GetRoomsAsync(
-        Guid.Parse("11111111-1111-1111-1111-111111111111"),
-        config["Hypothesis:ApiToken"]);
+        GetWorkspaceId(user),
+        await accounts.GetActiveCredentialAsync(GetWorkspaceId(user)));
     return Results.Ok(result);
-});
+}).RequireAuthorization();
 
-app.MapPost("/api/hypothesis/rooms/{groupId}/sync", async (string groupId, HypothesisSyncService sync, IConfiguration config) =>
+app.MapPost("/api/hypothesis/rooms/{groupId}/sync", async (string groupId, ClaimsPrincipal user, HypothesisSyncService sync, HypothesisAccountService accounts) =>
 {
     var result = await sync.SyncRoomAsync(
-        Guid.Parse("11111111-1111-1111-1111-111111111111"),
-        config["Hypothesis:ApiToken"],
+        GetWorkspaceId(user),
+        await accounts.GetActiveCredentialAsync(GetWorkspaceId(user)),
         groupId);
     return result.Status == "failed" ? Results.Json(result, statusCode: 502) : Results.Ok(result);
-});
+}).RequireAuthorization();
 
-app.MapGet("/api/vocabulary", async (Guid learnerId, string groupId, string? query, bool activeOnly, VocabularyService service) =>
-    Results.Ok(await service.SearchAsync(learnerId, groupId, query, activeOnly)));
+app.MapGet("/api/vocabulary", async (ClaimsPrincipal user, string groupId, string? query, bool activeOnly, VocabularyService service) =>
+    Results.Ok(await service.SearchAsync(GetWorkspaceId(user), groupId, query, activeOnly)))
+    .RequireAuthorization();
 
-app.MapPatch("/api/vocabulary/{id:guid}", async (Guid id, string groupId, bool? isActive, bool? isPhraseConfirmed, VocabularyService service) =>
+app.MapPatch("/api/vocabulary/{id:guid}", async (Guid id, ClaimsPrincipal user, string groupId, bool? isActive, bool? isPhraseConfirmed, VocabularyService service) =>
 {
-    await service.UpdateAsync(Guid.Parse("11111111-1111-1111-1111-111111111111"), groupId, id, isActive, isPhraseConfirmed);
+    await service.UpdateAsync(GetWorkspaceId(user), groupId, id, isActive, isPhraseConfirmed);
     return Results.NoContent();
-});
+}).RequireAuthorization();
 
 app.Run();
 
@@ -155,3 +371,21 @@ static string BuildNeonConnectionString(string databaseUrl)
         Pooling = true
     }.ConnectionString;
 }
+
+static Guid GetWorkspaceId(ClaimsPrincipal principal)
+    => Guid.TryParse(principal.FindFirst(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim)?.Value, out var id)
+        ? id
+        : throw new UnauthorizedAccessException("The authenticated account has no TypingNeko workspace.");
+
+static string SafeReturnUrl(string? returnUrl)
+    => !string.IsNullOrWhiteSpace(returnUrl) &&
+    returnUrl.StartsWith("/", StringComparison.Ordinal) &&
+       !returnUrl.StartsWith("//", StringComparison.Ordinal) &&
+       !returnUrl.StartsWith("/\\", StringComparison.Ordinal)
+        ? returnUrl
+        : "/";
+
+public partial class Program { }
+
+public sealed record ConnectHypothesisRequest(string ApiKey);
+public sealed record UpdateVocabularyTagRequest(string Name);

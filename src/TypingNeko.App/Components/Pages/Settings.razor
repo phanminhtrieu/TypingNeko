@@ -1,0 +1,238 @@
+@page "/settings"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@inject HypothesisAccountService AccountService
+@inject VocabularyTagService TagService
+@inject CurrentWorkspaceAccessor Workspace
+
+<PageTitle>Settings</PageTitle>
+
+<main class="content-shell settings-shell">
+    <header class="page-heading">
+        <div>
+            <p class="eyebrow">YOUR PRIVATE WORKSPACE</p>
+            <h1>Settings</h1>
+        </div>
+    </header>
+
+    <section class="settings-card" aria-labelledby="hypothesis-heading">
+        <div class="settings-card-heading">
+            <div>
+                <p class="eyebrow">PERSONAL CONNECTION</p>
+                <h2 id="hypothesis-heading">Hypothesis</h2>
+            </div>
+            <span class="connection-badge @(ConnectionClass)">@ConnectionLabel</span>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(status.HypothesisUserId))
+        {
+            <p>Connected account: <strong>@status.HypothesisUserId</strong></p>
+        }
+        @if (status.ConnectedAtUtc is not null)
+        {
+            <p class="settings-muted">Connected @status.ConnectedAtUtc.Value.ToLocalTime().ToString("MMM d, yyyy h:mm tt")</p>
+        }
+        @if (!string.IsNullOrWhiteSpace(message))
+        {
+            <p class="settings-message @(isError ? "settings-error" : "")" role="status">@message</p>
+        }
+
+        <form class="settings-form" @onsubmit="ConnectAsync" @onsubmit:preventDefault>
+            <label for="hypothesis-api-key">Hypothesis API key</label>
+            <input id="hypothesis-api-key" type="password" autocomplete="new-password" value="@apiKey" @oninput="OnApiKeyInput" disabled="@isBusy" />
+            <p class="settings-muted">Used only to read your Hypothesis profile, joined rooms, and annotations. The key is protected and will not be shown again.</p>
+            <div class="settings-actions">
+                <button class="primary-button" type="submit" disabled="@isBusy">
+                    @(isBusy ? "Verifying…" : status.Status == "connected" ? "Replace key" : "Connect Hypothesis")
+                </button>
+                @if (status.Status == "connected")
+                {
+                    <button class="text-button" type="button" disabled="@isBusy" @onclick="DisconnectAsync">Disconnect</button>
+                }
+            </div>
+        </form>
+    </section>
+
+    <section class="settings-card" aria-labelledby="tags-heading">
+        <div class="settings-card-heading">
+            <div>
+                <p class="eyebrow">PRACTICE FILTER</p>
+                <h2 id="tags-heading">Vocabulary tags</h2>
+            </div>
+        </div>
+        @if (tags.Count == 0)
+        {
+            <p class="settings-muted">No tags configured. Room sync will deactivate words on the next successful sync until you add a tag.</p>
+        }
+        else
+        {
+            <div class="tag-settings-list">
+                @for (var index = 0; index < tags.Count; index++)
+                {
+                    var tagIndex = index;
+                    <div class="tag-settings-row">
+                        @if (editingIndex == tagIndex)
+                        {
+                            <input aria-label="Edit vocabulary tag" @bind="editValue" maxlength="100" />
+                            <button class="text-button" type="button" @onclick="SaveEditAsync">Save</button>
+                            <button class="text-button" type="button" @onclick="CancelEdit">Cancel</button>
+                        }
+                        else
+                        {
+                            <strong>@tags[tagIndex]</strong>
+                            <div class="settings-actions">
+                                <button class="text-button" type="button" @onclick="() => BeginEdit(tagIndex)">Edit</button>
+                                <button class="text-button" type="button" @onclick="() => DeleteTagAsync(tagIndex)">Delete</button>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        <form class="settings-form tag-add-form" @onsubmit="AddTagAsync" @onsubmit:preventDefault>
+            <label for="new-vocabulary-tag">Add a tag</label>
+            <input id="new-vocabulary-tag" @bind="newTag" maxlength="100" disabled="@isBusy" />
+            <button class="primary-button" type="submit" disabled="@isBusy || string.IsNullOrWhiteSpace(newTag)">Add tag</button>
+        </form>
+    </section>
+</main>
+
+@code {
+    private HypothesisConnectionDto status = new("disconnected", null, null);
+    private Guid learnerId;
+    private string apiKey = string.Empty;
+    private string? message;
+    private bool isBusy;
+    private bool isError;
+    private IReadOnlyList<string> tags = [];
+    private string newTag = string.Empty;
+    private string editValue = string.Empty;
+    private int? editingIndex;
+
+    private string ConnectionLabel => status.Status switch
+    {
+        "connected" => "Connected",
+        "reconnect-required" => "Reconnect required",
+        _ => "Disconnected"
+    };
+
+    private string ConnectionClass => status.Status == "connected"
+        ? "connection-connected"
+        : status.Status == "reconnect-required" ? "connection-warning" : "connection-disconnected";
+
+    protected override async Task OnInitializedAsync()
+    {
+        learnerId = await Workspace.GetLearnerIdAsync();
+        status = await AccountService.GetStatusAsync(learnerId);
+        tags = await TagService.GetTagsAsync(learnerId);
+        if (status.Status == "reconnect-required")
+        {
+            message = "The stored key cannot be opened. Connect again to continue syncing.";
+            isError = true;
+        }
+    }
+
+    private async Task ConnectAsync()
+    {
+        var submittedKey = apiKey;
+        apiKey = string.Empty;
+        message = null;
+        isError = false;
+        isBusy = true;
+        try
+        {
+            status = await AccountService.ConnectAsync(learnerId, submittedKey);
+            message = "Hypothesis is connected. Your key has been cleared from this form.";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            message = "Hypothesis did not verify that key. Your existing connection, if any, is unchanged.";
+            isError = true;
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        {
+            message = "Hypothesis rejected that key. Your existing connection, if any, is unchanged.";
+            isError = true;
+        }
+        catch (HttpRequestException)
+        {
+            message = "Hypothesis could not be reached. Your existing connection, if any, is unchanged.";
+            isError = true;
+        }
+        catch (ArgumentException ex)
+        {
+            message = ex.Message;
+            isError = true;
+        }
+        finally
+        {
+            apiKey = string.Empty;
+            isBusy = false;
+        }
+    }
+
+    private async Task DisconnectAsync()
+    {
+        isBusy = true;
+        try
+        {
+            await AccountService.DisconnectAsync(learnerId);
+            status = await AccountService.GetStatusAsync(learnerId);
+            message = "Hypothesis is disconnected. Your vocabulary and practice history remain available.";
+            isError = false;
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task AddTagAsync()
+    {
+        await UpdateTagsAsync(() => TagService.AddAsync(learnerId, newTag));
+        if (!isError) newTag = string.Empty;
+    }
+
+    private void BeginEdit(int index)
+    {
+        editingIndex = index;
+        editValue = tags[index];
+    }
+
+    private void CancelEdit()
+    {
+        editingIndex = null;
+        editValue = string.Empty;
+    }
+
+    private async Task SaveEditAsync()
+    {
+        if (editingIndex is not int index) return;
+        await UpdateTagsAsync(() => TagService.UpdateAsync(learnerId, index, editValue));
+        if (!isError) CancelEdit();
+    }
+
+    private async Task DeleteTagAsync(int index)
+        => await UpdateTagsAsync(() => TagService.DeleteAsync(learnerId, index));
+
+    private async Task UpdateTagsAsync(Func<Task<IReadOnlyList<string>>> update)
+    {
+        message = null;
+        isError = false;
+        try
+        {
+            tags = await update();
+            message = "Vocabulary tag settings saved. Each room uses these tags after its next successful sync.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            message = ex.Message;
+            isError = true;
+        }
+    }
+
+    private void OnApiKeyInput(ChangeEventArgs args)
+    {
+        apiKey = args.Value?.ToString() ?? string.Empty;
+    }
+}

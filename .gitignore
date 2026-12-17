@@ -11,3 +11,6 @@ packages/
 **/Data/*.db
 **/Data/*.db-shm
 **/Data/*.db-wal
+**/Data/DataProtectionKeys/
+*.pfx
+*.p12

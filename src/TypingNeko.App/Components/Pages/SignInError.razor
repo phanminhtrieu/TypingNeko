@@ -1,0 +1,13 @@
+@page "/sign-in/error"
+@attribute [AllowAnonymous]
+
+<PageTitle>Sign-in problem</PageTitle>
+
+<main class="content-shell">
+    <section class="empty-state" role="alert">
+        <p class="eyebrow">GOOGLE SIGN-IN</p>
+        <h1>We couldn't sign you in</h1>
+        <p>Try again. Your TypingNeko workspace was not opened.</p>
+        <a class="primary-button" href="/auth/login?returnUrl=%2F">Try Google sign-in again</a>
+    </section>
+</main>

@@ -1,5 +1,8 @@
 namespace TypingNeko.Application.Contracts;
 
+public sealed record GoogleWorkspaceDto(Guid Id, string GoogleSubject, string? GoogleEmail, string DisplayName);
+public sealed record HypothesisConnectionDto(string Status, string? HypothesisUserId, DateTimeOffset? ConnectedAtUtc);
+public sealed record VocabularyTagDto(int Index, string Name);
 public sealed record VocabularyDto(Guid Id, string DisplayText, bool IsActive, string? SourceUri, string? SourceAnnotationId, bool IsPhraseConfirmed, string? GroupId = null);
 public sealed record SyncResult(string Status, int ImportedCount, int CreatedCount, int DeduplicatedCount, int RemovedCount, string? Message, string? GroupId = null, string? GroupName = null);
 public sealed record HypothesisRoomDto(string GroupId, string Name, string? GroupType, bool IsMember, int VocabularyCount, string SyncStatus, DateTimeOffset? LastSuccessfulSyncUtc, string? SyncMessage);

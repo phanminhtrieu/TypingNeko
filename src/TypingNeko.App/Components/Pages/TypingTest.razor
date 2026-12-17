@@ -1,11 +1,14 @@
 @page "/typing"
+@attribute [Authorize]
 @rendermode InteractiveServer
 @using TypingNeko.Application.Contracts
 @using TypingNeko.Domain.Entities
 @inject VocabularyService VocabularyService
 @inject PracticeSessionService PracticeService
 @inject HypothesisSyncService SyncService
-@inject IConfiguration Configuration
+@inject HypothesisAccountService AccountService
+@inject VocabularyTagService TagService
+@inject CurrentWorkspaceAccessor Workspace
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
@@ -113,7 +116,7 @@
 </main>
 
 @code {
-    private static readonly Guid LearnerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private Guid LearnerId;
     private IReadOnlyList<HypothesisRoomDto> rooms = [];
     private IReadOnlyList<HypothesisRoomDto> roomChoices => rooms.Where(x => x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId).ToList();
     private HypothesisRoomDto? selectedRoom;
@@ -150,7 +153,9 @@
 
     protected override async Task OnParametersSetAsync()
     {
-        var result = await SyncService.GetRoomsAsync(LearnerId, Configuration["Hypothesis:ApiToken"]);
+        LearnerId = await Workspace.GetLearnerIdAsync();
+        var token = await AccountService.GetActiveCredentialAsync(LearnerId);
+        var result = await SyncService.GetRoomsAsync(LearnerId, token);
         rooms = result.Rooms;
         selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
         available = selectedRoom is null

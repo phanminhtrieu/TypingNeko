@@ -35,7 +35,10 @@ public sealed class PracticeSessionService(TypingNekoDbContext db)
     {
         var session = await db.PracticeSessions.SingleOrDefaultAsync(x => x.Id == sessionId && x.LearnerId == learnerId)
             ?? throw new InvalidOperationException("Practice session was not found.");
-        var entry = await db.VocabularyEntries.FindAsync(entryId)
+        var entry = await db.VocabularyEntries.SingleOrDefaultAsync(x =>
+            x.Id == entryId &&
+            x.LearnerId == learnerId &&
+            (session.GroupId == null || x.GroupId == session.GroupId))
             ?? throw new InvalidOperationException("Vocabulary entry was not found.");
 
         var existingCount = await db.PracticeAttempts.CountAsync(x => x.SessionId == sessionId && x.VocabularyEntryId == entryId);

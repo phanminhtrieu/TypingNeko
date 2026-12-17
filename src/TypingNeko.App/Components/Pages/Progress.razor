@@ -1,6 +1,8 @@
 @page "/progress"
+@attribute [Authorize]
 @rendermode InteractiveServer
 @inject PracticeProgressService ProgressService
+@inject CurrentWorkspaceAccessor Workspace
 
 <PageTitle>Progress</PageTitle>
 
@@ -40,11 +42,12 @@
 </main>
 
 @code {
-    private static readonly Guid LearnerId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private Guid LearnerId;
     private IReadOnlyList<SessionSummaryDto> sessions = [];
 
     protected override async Task OnInitializedAsync()
     {
+        LearnerId = await Workspace.GetLearnerIdAsync();
         sessions = await ProgressService.GetSessionsAsync(LearnerId);
     }
 }
