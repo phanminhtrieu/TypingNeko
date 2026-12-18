@@ -77,6 +77,7 @@ if (googleConfigured)
         options.ClientSecret = googleClientSecret!;
         options.CallbackPath = "/signin-oidc";
         options.ResponseType = OpenIdConnectResponseType.Code;
+        options.ResponseMode = OpenIdConnectResponseMode.Query;
         options.UsePkce = true;
         options.SaveTokens = false;
         options.MapInboundClaims = false;
