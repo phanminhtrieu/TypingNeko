@@ -13,6 +13,8 @@ RUN dotnet publish src/TypingNeko.App/TypingNeko.App.csproj --configuration Rele
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 
+ENV ASPNETCORE_HTTP_PORTS=8080
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libgssapi-krb5-2 \
@@ -20,5 +22,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY --from=build /app/publish .
-EXPOSE 80
-ENTRYPOINT ["sh", "-c", "dotnet TypingNeko.App.dll --urls http://0.0.0.0:${PORT:-80}"]
+EXPOSE 8080
+ENTRYPOINT ["dotnet", "TypingNeko.App.dll"]
