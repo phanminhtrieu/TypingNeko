@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using TypingNeko.App.Authentication;
 using TypingNeko.App.Components.Pages;
+using TypingNeko.Application.Contracts;
 using TypingNeko.Application.Services;
 using TypingNeko.Infrastructure.Hypothesis;
 using TypingNeko.Infrastructure.Persistence;
@@ -21,6 +22,83 @@ public sealed class ComponentsTests
     public void AppProject_IsAvailableForComponentRendering()
     {
         Assert.NotNull(typeof(TypingNeko.App.Components.App));
+    }
+
+    [Fact]
+    public void WordTrace_ShowsOrderedWordsAndInitialProgressAccessibly()
+    {
+        using var context = new BunitContext();
+        var words = new[]
+        {
+            new VocabularyDto(Guid.NewGuid(), "cure", true, null, null, true),
+            new VocabularyDto(Guid.NewGuid(), "apple", true, null, null, true),
+            new VocabularyDto(Guid.NewGuid(), "pencil", true, null, null, true)
+        };
+
+        var cut = context.Render<WordTrace>(parameters => parameters
+            .Add(component => component.Words, words)
+            .Add(component => component.CurrentIndex, 0)
+            .Add(component => component.SessionId, Guid.NewGuid()));
+
+        Assert.Equal(new[] { "cure", "apple", "pencil" },
+            cut.FindAll("[data-trace-index]").Select(row => row.QuerySelector("[data-role='trace-word']")!.TextContent).ToArray());
+        Assert.Equal("current", cut.Find("[data-trace-index='0']").GetAttribute("data-status"));
+        Assert.Equal("step", cut.Find("[data-trace-index='0']").GetAttribute("aria-current"));
+        Assert.Equal("upcoming", cut.Find("[data-trace-index='1']").GetAttribute("data-status"));
+        Assert.Equal("0", cut.Find("[data-role='word-trace']").GetAttribute("tabindex"));
+        Assert.Equal("Session word trace", cut.Find("[data-role='word-trace']").GetAttribute("aria-label"));
+        Assert.Empty(cut.FindAll("[data-role='trace-retry']"));
+    }
+
+    [Fact]
+    public void WordTrace_ShowsAllWordsCompletedAndLastSubmissionOnResult()
+    {
+        using var context = new BunitContext();
+        var words = new[]
+        {
+            new VocabularyDto(Guid.NewGuid(), "cure", true, null, null, true),
+            new VocabularyDto(Guid.NewGuid(), "apple", true, null, null, true)
+        };
+
+        var cut = context.Render<WordTrace>(parameters => parameters
+            .Add(component => component.Words, words)
+            .Add(component => component.CurrentIndex, null)
+            .Add(component => component.LastSubmittedIndex, 1)
+            .Add(component => component.IsComplete, true)
+            .Add(component => component.SessionId, Guid.NewGuid()));
+
+        Assert.All(cut.FindAll("[data-trace-index]"), row => Assert.Equal("completed", row.GetAttribute("data-status")));
+        Assert.Null(cut.Find("[data-trace-index='1']").GetAttribute("aria-current"));
+        Assert.Equal("true", cut.Find("[data-trace-index='1']").GetAttribute("data-most-recent"));
+        Assert.Contains("most recently submitted", cut.Find("[data-trace-index='1']").TextContent, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(cut.FindAll("[data-role='trace-retry']"));
+    }
+
+    [Fact]
+    public void WordTrace_KeepsSubmittedWordCurrentDuringContextPause()
+    {
+        using var context = new BunitContext();
+        var words = new[]
+        {
+            new VocabularyDto(Guid.NewGuid(), "cure", true, null, null, true),
+            new VocabularyDto(Guid.NewGuid(), "apple", true, null, null, true)
+        };
+
+        var cut = context.Render<WordTrace>(parameters => parameters
+            .Add(component => component.Words, words)
+            .Add(component => component.CurrentIndex, 0)
+            .Add(component => component.LastSubmittedIndex, 0)
+            .Add(component => component.SessionId, Guid.NewGuid()));
+
+        var submittedRow = cut.Find("[data-trace-index='0']");
+        Assert.Equal("current", submittedRow.GetAttribute("data-status"));
+        Assert.Equal("step", submittedRow.GetAttribute("aria-current"));
+        Assert.Equal("true", submittedRow.GetAttribute("data-most-recent"));
+        Assert.Contains("most recently submitted", submittedRow.TextContent, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("upcoming", cut.Find("[data-trace-index='1']").GetAttribute("data-status"));
+        var retryButtons = cut.FindAll("[data-role='trace-retry']");
+        Assert.Single(retryButtons);
+        Assert.Equal("Retry cure", retryButtons[0].GetAttribute("aria-label"));
     }
 
     [Fact]

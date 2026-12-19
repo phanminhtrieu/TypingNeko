@@ -54,16 +54,19 @@
     }
     else if (sessionResult is not null)
     {
-        <section class="typing-result" tabindex="0" @ref="resultArea" aria-live="polite" aria-label="Test complete. Press Tab to restart.">
-            <p class="typing-kicker">test complete</p>
-            <div class="result-wpm"><strong>@finalWpm</strong><span>wpm</span></div>
-            <div class="result-stats">
-                <div><strong>@sessionResult.AccuracyPercent.ToString("0.0")%</strong><span>accuracy</span></div>
-                <div><strong>@sessionResult.WordsCompleted/@sessionResult.WordsAttempted</strong><span>words</span></div>
-                <div><strong>@((sessionResult.ElapsedMilliseconds / 1000.0).ToString("0.0"))s</strong><span>time</span></div>
-            </div>
-            <button type="button" class="restart-button" @onclick="RestartAsync">again <kbd>tab</kbd></button>
-        </section>
+        <div class="typing-stage typing-stage-result">
+            <section class="typing-result" tabindex="0" @ref="resultArea" aria-live="polite" aria-label="Test complete. Press Escape to restart.">
+                <p class="typing-kicker">test complete</p>
+                <div class="result-wpm"><strong>@finalWpm</strong><span>wpm</span></div>
+                <div class="result-stats">
+                    <div><strong>@sessionResult.AccuracyPercent.ToString("0.0")%</strong><span>accuracy</span></div>
+                    <div><strong>@sessionResult.WordsCompleted/@sessionResult.WordsAttempted</strong><span>words</span></div>
+                    <div><strong>@((sessionResult.ElapsedMilliseconds / 1000.0).ToString("0.0"))s</strong><span>time</span></div>
+                </div>
+                <button type="button" class="restart-button" @onclick="RestartAsync">again <kbd>Esc</kbd></button>
+            </section>
+            <WordTrace @key="sessionId" Words="testWords" CurrentIndex="null" LastSubmittedIndex="@(testWords.Count - 1)" IsComplete="true" SessionId="@(sessionId ?? Guid.Empty)" />
+        </div>
     }
     else
     {
@@ -78,24 +81,28 @@
             <div class="live-stat"><strong data-role="wpm-value">0</strong><span>wpm</span></div>
         </header>
 
-        <section class="single-word-test" @key="@($"area-{sessionId}")" tabindex="0" @ref="typingArea" aria-label="Typing test. Type the word, then press space to submit.">
-            @if (testWords.Count > 0)
-            {
-                var word = testWords[0].DisplayText;
-                <div class="single-word" data-role="single-word" aria-live="polite">
-                    @for (var charIndex = 0; charIndex < word.Length; charIndex++)
-                    {
-                        var state = charIndex == 0 ? "next" : "pending";
-                        <span class="letter @state">@word[charIndex]</span>
-                    }
-                </div>
-            }
-            <div class="context-hint" data-role="context-hint" aria-live="polite"></div>
-            <div class="fallback-context" data-role="fallback-context" hidden aria-live="polite"></div>
-        </section>
+        <div class="typing-stage">
+            <section class="single-word-test" @key="@($"area-{sessionId}")" tabindex="0" @ref="typingArea" aria-label="Typing test. Type the word, then press space to submit.">
+                @if (testWords.Count > 0)
+                {
+                    var word = testWords[0].DisplayText;
+                    <div class="single-word" data-role="single-word" aria-live="polite">
+                        @for (var charIndex = 0; charIndex < word.Length; charIndex++)
+                        {
+                            var state = charIndex == 0 ? "next" : "pending";
+                            <span class="letter @state">@word[charIndex]</span>
+                        }
+                    </div>
+                }
+                <div class="context-hint" data-role="context-hint" aria-live="polite"></div>
+                <div class="fallback-context" data-role="fallback-context" hidden aria-live="polite"></div>
+            </section>
+            <WordTrace @key="sessionId" Words="testWords" CurrentIndex="0" SessionId="@(sessionId ?? Guid.Empty)" />
+        </div>
 
         <footer class="typing-footer" @key="@($"footer-{sessionId}")">
-            <button type="button" class="restart-button" @onclick="RestartAsync">restart <kbd>tab</kbd></button>
+            <button type="button" class="restart-button" @onclick="RestartAsync">restart <kbd>Esc</kbd></button>
+            <span>press <kbd>tab</kbd> to review the word trace</span>
         </footer>
     }
 </main>
@@ -116,6 +123,7 @@
     private readonly SemaphoreSlim dbLock = new(1, 1);
     private Guid? sessionId;
     private Guid? initializedSessionId;
+    private Guid? resultTraceSessionId;
     private int wordCount = 25;
     private int finalWpm;
     private SessionResultDto? sessionResult;
@@ -163,6 +171,12 @@
                 initializedSessionId = null;
                 await keyboardModule.InvokeVoidAsync("disposePracticeSession");
             }
+        }
+
+        if (keyboardModule is not null && sessionResult is not null && sessionId is not null && resultTraceSessionId != sessionId)
+        {
+            resultTraceSessionId = sessionId;
+            await keyboardModule.InvokeVoidAsync("scrollTraceToMostRecent");
         }
 
         if (available.Count > 0 && shouldFocus)

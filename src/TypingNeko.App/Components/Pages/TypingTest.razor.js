@@ -5,7 +5,10 @@ export function registerCompletionShortcut(dotNetReference) {
     unregisterCompletionShortcut();
 
     completionKeyHandler = (event) => {
-        if (event.key !== "Tab" || !document.querySelector(".typing-result") || event.repeat) return;
+        if (event.key !== "Escape" || event.repeat) return;
+
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target?.closest(".typing-stage-result")) return;
 
         event.preventDefault();
         void dotNetReference.invokeMethodAsync("RestartAfterCompletionAsync");
@@ -21,6 +24,18 @@ export function unregisterCompletionShortcut() {
     completionKeyHandler = undefined;
 }
 
+export function scrollTraceToMostRecent() {
+    const traceEl = document.querySelector("[data-role='word-trace']");
+    const mostRecent = traceEl?.querySelector("[data-most-recent='true']");
+    if (!mostRecent) return;
+
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    mostRecent.scrollIntoView({
+        block: "nearest",
+        behavior: reduceMotion ? "auto" : "smooth"
+    });
+}
+
 export function startPracticeSession(dotNetReference, typingArea, sessionId, words) {
     disposePracticeSession();
 
@@ -31,7 +46,9 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
     const modeLabelEl = shell?.querySelector('[data-role="mode-label"]') ?? null;
     const wpmEl = shell?.querySelector('[data-role="wpm-value"]') ?? null;
     const contextHintEl = typingArea.querySelector('[data-role="context-hint"]') ?? null;
+    const traceEl = shell?.querySelector('[data-role="word-trace"]') ?? null;
     const hintEl = contextHintEl;
+    const fallbackEl = typingArea.querySelector('[data-role="fallback-context"]') ?? null;
 
     if (!singleWordEl) return;
 
@@ -41,11 +58,18 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
         singleWordEl,
         modeLabelEl,
         wpmEl,
+        traceEl,
         hintEl,
+        fallbackEl,
         sessionId,
         words,
         currentIndex: 0,
         completedCount: 0,
+        lastSubmittedIndex: null,
+        resumeIndex: null,
+        retryIndex: null,
+        retryMode: false,
+        contextRequestId: 0,
         typedWord: "",
         correctCharacters: 0,
         startedAtMs: null,
@@ -58,20 +82,28 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
         extraEls: [],
         shakeTimerId: null,
         animationFrameId: null,
-        keyDownHandler: null
+        keyDownHandler: null,
+        traceClickHandler: null,
+        traceKeyDownHandler: null
     };
 
     session.keyDownHandler = (event) => handleTypingKeyDown(session, event);
     typingArea.addEventListener("keydown", session.keyDownHandler);
+    session.traceClickHandler = (event) => handleTraceClick(session, event);
+    traceEl?.addEventListener("click", session.traceClickHandler);
+    session.traceKeyDownHandler = (event) => handleTraceKeyDown(session, event);
+    traceEl?.addEventListener("keydown", session.traceKeyDownHandler);
     activeSession = session;
 
     mountCurrentWord(session);
+    updateTraceProgress(session);
     updateWpm(session);
 }
 
 export function disposePracticeSession() {
     if (!activeSession) return;
 
+    activeSession.contextRequestId++;
     clearTimeout(activeSession.shakeTimerId);
     if (activeSession.animationFrameId !== null) {
         cancelAnimationFrame(activeSession.animationFrameId);
@@ -79,16 +111,29 @@ export function disposePracticeSession() {
     if (activeSession.typingArea && activeSession.keyDownHandler) {
         activeSession.typingArea.removeEventListener("keydown", activeSession.keyDownHandler);
     }
+    if (activeSession.traceEl && activeSession.traceClickHandler) {
+        activeSession.traceEl.removeEventListener("click", activeSession.traceClickHandler);
+    }
+    if (activeSession.traceEl && activeSession.traceKeyDownHandler) {
+        activeSession.traceEl.removeEventListener("keydown", activeSession.traceKeyDownHandler);
+    }
     activeSession = null;
 }
 
 function handleTypingKeyDown(session, event) {
     if (activeSession !== session || session.isCompleting || event.isComposing) return;
 
-    if (event.key === "Tab" || event.key === "Escape") {
+    if (event.key === "Tab") {
         event.preventDefault();
-        if (event.repeat) return;
-        void session.dotNetReference.invokeMethodAsync("RestartFromClientAsync");
+        if (!event.repeat) {
+            session.traceEl?.focus({ preventScroll: true });
+        }
+        return;
+    }
+
+    if (event.key === "Escape") {
+        event.preventDefault();
+        if (!event.repeat) void session.dotNetReference.invokeMethodAsync("RestartFromClientAsync");
         return;
     }
 
@@ -109,11 +154,12 @@ function handleTypingKeyDown(session, event) {
         return;
     }
 
-    if (session.currentIndex >= session.words.length) return;
+    const targetIndex = getTargetIndex(session);
+    if (targetIndex >= session.words.length) return;
 
-    const currentWord = session.words[session.currentIndex].text;
+    const currentWord = session.words[targetIndex].text;
 
-    if (session.state === "completed" && (event.key === " " || event.key === "Enter")) {
+    if (session.state === "submitted" && (event.key === " " || event.key === "Enter")) {
         event.preventDefault();
         if (event.repeat) return;
         revealCurrentContext(session);
@@ -166,8 +212,63 @@ function handleTypingKeyDown(session, event) {
     }
 }
 
+function handleTraceKeyDown(session, event) {
+    if (activeSession !== session || event.isComposing || event.key !== "Escape") return;
+
+    event.preventDefault();
+    if (!event.repeat) void session.dotNetReference.invokeMethodAsync("RestartFromClientAsync");
+}
+
+function handleTraceClick(session, event) {
+    const button = event.target instanceof Element
+        ? event.target.closest('[data-role="trace-retry"]')
+        : null;
+    if (!button || activeSession !== session) return;
+
+    event.preventEvent?.();
+    event.preventDefault();
+    startRetry(session);
+}
+
+function startRetry(session) {
+    if (session.retryMode || session.isCompleting || session.state === "context-visible" || session.state === "loading") return;
+    if (session.lastSubmittedIndex === null || session.currentIndex >= session.words.length) return;
+
+    session.resumeIndex = session.currentIndex;
+    session.retryIndex = session.lastSubmittedIndex;
+    session.retryMode = true;
+    session.contextRequestId++;
+    mountRetryWord(session);
+    updateTraceProgress(session);
+    session.typingArea.focus({ preventScroll: true });
+}
+
+function mountRetryWord(session) {
+    if (session.retryIndex === null) return;
+
+    session.currentIndex = session.retryIndex;
+    mountCurrentWord(session);
+}
+
+function resumeNormalWord(session) {
+    if (session.resumeIndex === null) return;
+
+    session.retryMode = false;
+    session.retryIndex = null;
+    session.currentIndex = session.resumeIndex;
+    session.resumeIndex = null;
+    mountCurrentWord(session);
+    updateTraceProgress(session);
+    session.typingArea.focus({ preventScroll: true });
+}
+
+function getTargetIndex(session) {
+    return session.retryMode ? session.retryIndex : session.currentIndex;
+}
+
 function mountCurrentWord(session) {
-    const word = session.words[session.currentIndex].text;
+    const targetIndex = getTargetIndex(session);
+    const word = session.words[targetIndex].text;
     const singleWordEl = session.singleWordEl;
 
     clearTimeout(session.shakeTimerId);
@@ -207,15 +308,20 @@ function mountCurrentWord(session) {
 }
 
 function submitCurrentWord(session) {
-    const wordObj = session.words[session.currentIndex];
+    const targetIndex = getTargetIndex(session);
+    const wordObj = session.words[targetIndex];
     if (session.typedWord !== wordObj.text) {
         triggerShake(session);
         return;
     }
 
     if (session.state === "typing") {
-        session.state = "completed";
+        session.state = "submitted";
         session.attemptPersisted = true;
+        if (!session.retryMode) {
+            session.lastSubmittedIndex = targetIndex;
+        }
+        updateTraceProgress(session, true);
         session.persistChain = session.persistChain
             .then(() => session.dotNetReference.invokeMethodAsync(
                 "RecordAttemptFromClientAsync",
@@ -229,29 +335,31 @@ function submitCurrentWord(session) {
 }
 
 function revealCurrentContext(session) {
-    if (session.state !== "completed") return;
+    if (session.state !== "submitted") return;
     session.state = "loading";
     session.contextLoading = true;
+    const requestId = ++session.contextRequestId;
     renderFallbackLoading(session);
 
     if (session.hintEl) {
         session.hintEl.innerHTML = "finding context… then press <kbd>space</kbd> to continue";
     }
 
-    const wordObj = session.words[session.currentIndex];
+    const targetIndex = getTargetIndex(session);
+    const wordObj = session.words[targetIndex];
     void session.persistChain
         .then(() => session.dotNetReference.invokeMethodAsync(
             "ResolveContextFromClientAsync",
             session.sessionId,
             wordObj.id))
         .then((result) => {
-            if (activeSession !== session || session.state !== "loading") return;
+            if (activeSession !== session || session.contextRequestId !== requestId || session.state !== "loading") return;
             renderFallbackResult(session, result);
             session.contextLoading = false;
             session.state = "context-visible";
         })
         .catch(() => {
-            if (activeSession !== session) return;
+            if (activeSession !== session || session.contextRequestId !== requestId) return;
             renderFallbackUnavailable(session);
             session.contextLoading = false;
             session.state = "context-visible";
@@ -259,17 +367,27 @@ function revealCurrentContext(session) {
 }
 
 function advanceCurrentWord(session) {
+    if (session.retryMode) {
+        session.lastSubmittedIndex = session.retryIndex;
+        resumeNormalWord(session);
+        return;
+    }
+
     const wordObj = session.words[session.currentIndex];
     const submittedSessionId = session.sessionId;
 
     session.completedCount++;
     session.currentIndex++;
+    session.lastSubmittedIndex = session.currentIndex - 1;
     updateWpm(session);
 
     if (session.currentIndex < session.words.length) {
+        updateTraceProgress(session);
         mountCurrentWord(session);
         return;
     }
+
+    updateTraceProgress(session, true, true);
 
     session.isCompleting = true;
     if (session.modeLabelEl) {
@@ -282,6 +400,77 @@ function advanceCurrentWord(session) {
             "CompleteSessionFromClientAsync",
             submittedSessionId,
             finalWpm));
+}
+
+function updateTraceProgress(session, markSubmitted = false, isComplete = false) {
+    if (!session.traceEl) return;
+
+    const normalCurrentIndex = session.retryMode ? session.resumeIndex : session.currentIndex;
+    const targetIndex = isComplete
+        ? session.words.length - 1
+        : session.retryMode
+            ? session.retryIndex
+            : session.currentIndex;
+    const mostRecentIndex = isComplete
+        ? session.words.length - 1
+        : session.lastSubmittedIndex;
+
+    const rows = session.traceEl.querySelectorAll("[data-trace-index]");
+    rows.forEach((row, index) => {
+        row.querySelector('[data-role="trace-retry"]')?.remove();
+
+        const isCurrent = !isComplete && index === targetIndex;
+        const isCompleted = isComplete || (
+            session.retryMode
+                ? index < normalCurrentIndex
+                : index < session.currentIndex
+        );
+        const effectiveCompleted = isCompleted && !isCurrent;
+        const isRecent = index === mostRecentIndex;
+        const status = isCurrent ? "current" : effectiveCompleted ? "completed" : "upcoming";
+
+        row.dataset.status = status;
+        row.dataset.mostRecent = String(isRecent);
+        row.classList.toggle("current", isCurrent);
+        row.classList.toggle("completed", effectiveCompleted);
+        row.classList.toggle("upcoming", !isCurrent && !effectiveCompleted);
+        row.classList.toggle("most-recent", isRecent);
+        if (isCurrent) {
+            row.setAttribute("aria-current", "step");
+        } else {
+            row.removeAttribute("aria-current");
+        }
+
+        const statusEl = row.querySelector(".word-trace-status");
+        if (statusEl) {
+            statusEl.textContent = isRecent ? `${status}, most recently submitted` : status;
+        }
+
+        const retryEligible = !session.retryMode
+            && mostRecentIndex !== null
+            && normalCurrentIndex !== null
+            && mostRecentIndex < normalCurrentIndex
+            && normalCurrentIndex < session.words.length;
+        if (isRecent && !isComplete && retryEligible) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "word-trace-retry";
+            button.dataset.role = "trace-retry";
+            button.dataset.retryIndex = String(index);
+            button.setAttribute("aria-label", `Retry ${session.words[index].text}`);
+            button.textContent = "retry";
+            row.append(button);
+        }
+    });
+
+    const targetRow = session.traceEl.querySelector(`[data-trace-index="${targetIndex}"]`);
+    if (targetRow) {
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        targetRow.scrollIntoView({
+            block: "nearest",
+            behavior: reduceMotion ? "auto" : "smooth"
+        });
+    }
 }
 
 function clearFallback(session) {
@@ -400,7 +589,8 @@ function createKeycap(label) {
 }
 
 function renderTypedState(session, animateIndex) {
-    const word = session.words[session.currentIndex].text;
+    const targetIndex = getTargetIndex(session);
+    const word = session.words[targetIndex].text;
     const typed = session.typedWord;
     const typedLen = typed.length;
 

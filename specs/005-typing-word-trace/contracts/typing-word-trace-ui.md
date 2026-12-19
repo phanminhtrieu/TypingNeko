@@ -3,9 +3,9 @@
 ## Surface
 
 - The trace is an informational, ordered list associated with every active typing session that has at least one word, including a one-word session.
-- It appears alongside the active typing prompt on wide screens and remains accessible in a responsive layout on narrow screens.
+- It appears to the side of the active typing prompt on wide screens and remains accessible in a responsive layout on narrow screens. The prompt itself stays horizontally centered in the practice viewport, independent of the trace width.
 - It is present during practice and remains visible on the completed result view.
-- It does not navigate, reorder words, accept keyboard focus per row, or submit typing input. The scrollable trace container itself is keyboard-focusable.
+- It does not navigate to arbitrary past/upcoming words, reorder the sequence, accept keyboard focus per row, or submit typing input. The scrollable trace container itself is keyboard-focusable. The most recently submitted row is an exception: selecting it starts a retry flow.
 
 ## Content and semantics
 
@@ -13,7 +13,7 @@
 - Expose the session position and word text for each row.
 - Distinguish states by more than color alone:
   - **Current**: the word accepting input; expose as the current step (for example `aria-current="step"`).
-  - **Completed**: successfully submitted and advanced past.
+  - **Completed**: successfully submitted and advanced past; the most-recently-submitted row remains selectable for retry.
   - **Upcoming**: not yet current and not submitted.
   - **Most recently submitted**: an additional marker for the latest accepted correct word; this marker may coexist with the current row during the existing context pause.
 - Provide an accessible label for the trace and avoid announcing the entire list on every progress change. Announce concise state changes through an appropriate live status only where useful.
@@ -27,12 +27,23 @@
 - After final completion, no row is current, all rows are completed, and the final accepted word remains marked most recently submitted.
 - Restart or word-count change initializes the trace from the new session sequence, with no stale states from the previous session.
 
+## Retry interaction
+
+- Only the most recently submitted row is selectable. It can be activated by click/tap or, when focused, Enter/Space. Other completed and upcoming rows remain informational and do not navigate or enter the Tab order.
+- Selecting that row saves the previously current index as the resume target and makes the selected row the temporary typing target for a retry. The normal session cursor, completion count, order, and prior completed statuses do not change.
+- Any partial typed input for the suspended current word is discarded immediately when retry begins; the suspended word resumes with an empty input buffer.
+- The retry uses the normal exact-match submission and context flow. An incorrect retry leaves the retry target active.
+- After a correct retry is continued, return to the saved current word, clear its input state, retain all other completed progress, and preserve the session ordering. Return keyboard focus to the typing surface.
+- If no word is currently active (for example after final session completion), the most-recent row does not start a retry.
+- Persist the retry as another attempt for the same entry in the existing session; do not alter existing result metric definitions.
+
 ## Keyboard interaction
 
 - Pressing Tab while the active typing surface has focus moves focus to the trace container rather than restarting the session.
 - While the trace container is focused, native keyboard scrolling (including arrow keys, Page Up/Down, Home, and End where supported) can be used to review the full list. Individual rows are not added as separate Tab stops.
 - Pressing Tab while the trace has focus continues normal document focus order; focus is not trapped.
 - Pressing Escape from the typing surface or trace restarts the practice session and resets its trace.
+- The most-recent row contains a native retry button operable by click/tap, Enter, or Space. It is the only row-level Tab stop; other rows are not interactive. Preserve the trace container's native keyboard scrolling behavior when focus is on the container outside the button.
 - The trace container displays a visible focus indicator. Hiding the scrollbar must not hide focus indication or disable pointer, touch, or keyboard scrolling.
 
 ## Overflow and responsive behavior
@@ -40,11 +51,12 @@
 - All rows remain present and reviewable for sequences up to 100 words.
 - Bound the trace's height on layouts where needed and allow independent vertical scrolling rather than clipping or omitting rows.
 - Smoothly keep the current or recently submitted row in view on session start and progress changes, without stealing focus. Do not repeatedly auto-scroll while the user is reviewing prior entries.
+- Showing or updating the trace must not move the typing prompt horizontally away from the viewport center.
 - Honor the operating system's reduced-motion preference by using non-smooth automatic scrolling when reduced motion is requested.
 - The trace must remain usable without horizontal page overflow on narrow screens.
 
 ## Non-goals
 
-- Clicking a row to jump to it, reorder it, or repeat it.
+- Clicking any row other than the most recently submitted word to jump, reorder, or retry it.
 - Persisting the trace after the result screen or across sessions/devices.
 - Changing attempt recording, context resolution, typing correctness, or practice-session persistence contracts.

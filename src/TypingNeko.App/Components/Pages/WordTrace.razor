@@ -1,0 +1,61 @@
+@using TypingNeko.Application.Contracts
+
+<aside class="word-trace-panel" aria-label="Practice progress">
+    <div class="word-trace-heading">
+        <span>session words</span>
+        <span class="word-trace-count">@Words.Count</span>
+    </div>
+    <div class="word-trace-scroll" data-role="word-trace" data-session-id="@SessionId" tabindex="0" role="region" aria-label="Session word trace" aria-describedby="word-trace-help">
+        <span id="word-trace-help" class="visually-hidden">Scroll to review the ordered words. Current, upcoming, completed, and most recently submitted states are shown.</span>
+        <ol class="word-trace-list">
+            @for (var index = 0; index < Words.Count; index++)
+            {
+                var wordIndex = index;
+                var isCurrent = !IsComplete && CurrentIndex == wordIndex;
+                var isCompleted = IsComplete || (CurrentIndex is not null && wordIndex < CurrentIndex.Value);
+                var isRecent = LastSubmittedIndex == wordIndex;
+                var status = isCompleted ? "completed" : isCurrent ? "current" : "upcoming";
+                <li class="word-trace-item @status @(isRecent ? "most-recent" : null)"
+                    data-trace-index="@wordIndex"
+                    data-status="@status"
+                    data-most-recent="@isRecent.ToString().ToLowerInvariant()"
+                    aria-current="@(isCurrent ? "step" : null)"
+                    @key="(SessionId, wordIndex)">
+                    <span class="word-trace-number">@(wordIndex + 1)</span>
+                    <span class="word-trace-word" data-role="trace-word">@Words[wordIndex].DisplayText</span>
+                    <span class="word-trace-status">@StatusText(status, isRecent)</span>
+                    @if (isRecent && !IsComplete)
+                    {
+                        <button type="button"
+                                class="word-trace-retry"
+                                data-role="trace-retry"
+                                data-retry-index="@wordIndex"
+                                aria-label="Retry @Words[wordIndex].DisplayText">
+                            retry
+                        </button>
+                    }
+                </li>
+            }
+        </ol>
+    </div>
+</aside>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<VocabularyDto> Words { get; set; } = [];
+
+    [Parameter]
+    public int? CurrentIndex { get; set; }
+
+    [Parameter]
+    public int? LastSubmittedIndex { get; set; }
+
+    [Parameter]
+    public bool IsComplete { get; set; }
+
+    [Parameter]
+    public Guid SessionId { get; set; }
+
+    private static string StatusText(string status, bool isRecent) =>
+        isRecent ? $"{status}, most recently submitted" : status;
+}
