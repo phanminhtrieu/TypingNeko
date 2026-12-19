@@ -4,6 +4,13 @@
 **Created**: 2026-12-19  
 **Status**: Draft
 
+## Clarifications
+
+### Session 2026-12-19
+
+- Q: Where should fallback sentences come from? → A: Extract the sentence around the highlighted word from the original source page.
+- Q: What should Enter do after the word is correct? → A: Enter mirrors Space: first press reveals context; the next advances.
+
 ## User Scenarios & Testing
 
 ### User Story 1 - Reveal a Word in Context (Priority: P1)
@@ -20,6 +27,7 @@ As a learner practicing vocabulary, I want to see the completed word in a source
 2. **Given** a fallback box is shown, **When** the learner views its sentence, **Then** the practiced word is visually distinguished within the sentence.
 3. **Given** the fallback box is shown, **When** the learner presses Space a second time, **Then** the current practice item is completed and the next word is presented.
 4. **Given** the learner has not completed the current word correctly, **When** they press Space, **Then** the system does not reveal context or advance to the next word and retains the existing typing feedback behavior.
+5. **Given** a learner has typed the current word correctly, **When** they press Enter and then Space or Enter, **Then** the first key reveals context without advancing and the second key advances to the next word.
 
 ### User Story 2 - Review Multiple Contexts (Priority: P2)
 
@@ -54,7 +62,7 @@ As a learner, I want to open the source for a fallback sentence by clicking its 
 - The learner presses Space before the word is correct: existing incorrect/incomplete typing feedback is retained; no fallback is shown and the practice item does not advance.
 - The practiced text is a phrase containing spaces: spaces required to type the phrase remain part of the typing action; the reveal-and-advance sequence begins only after the full phrase is correctly completed.
 - The same word appears more than once in one source context: the context is shown once, with a matching occurrence of the practiced text highlighted.
-- Duplicate source contexts are available through multiple annotations: identical contexts are shown only once.
+- Duplicate source contexts are available through multiple annotations: contexts whose sentences match after Unicode Form C normalization, outer whitespace trimming, internal whitespace collapse, and invariant case-insensitive comparison are shown only once; punctuation is preserved and remains significant.
 - The source text uses different capitalization or punctuation around the practiced word: the matching occurrence is highlighted while the sentence's original readable text is preserved.
 - Context is temporarily unavailable or a source cannot be opened: the learner receives a clear unavailable state, and can continue practice.
 - The learner has several fallback boxes: each remains independently clickable and opens its own associated source.
@@ -66,7 +74,7 @@ As a learner, I want to open the source for a fallback sentence by clicking its 
 - **FR-001**: After a learner correctly completes the current practice item, the system MUST preserve the existing correct-completion visual feedback.
 - **FR-002**: The system MUST show available fallback context when the learner presses Space once after correctly completing the current practice item.
 - **FR-003**: The system MUST NOT advance to the next practice item when the first post-completion Space reveals fallback context.
-- **FR-004**: Each fallback box MUST display a sentence that includes the practiced word or phrase, when usable source context is available.
+- **FR-004**: For each usable source page associated with a vocabulary item, the system MUST provide the sentence around the annotation's highlighted word or phrase as fallback context when that sentence can be identified.
 - **FR-005**: The system MUST visually distinguish the practiced word or phrase within each fallback sentence without obscuring the sentence text.
 - **FR-006**: The system MUST display a separate fallback box for each distinct available source context, and MUST avoid showing duplicate contexts more than once for the same practice item.
 - **FR-007**: When no usable context is available, the system MUST clearly indicate that context could not be shown and MUST allow the learner to continue.
@@ -76,6 +84,7 @@ As a learner, I want to open the source for a fallback sentence by clicking its 
 - **FR-011**: A fallback box without an associated source MUST NOT present itself as a working source-navigation control.
 - **FR-012**: Revealing context or opening a source MUST NOT change the recorded typing accuracy or completion result for the practice item.
 - **FR-013**: The reveal-and-advance behavior MUST treat spaces within a correctly completed phrase as part of the phrase, not as the post-completion reveal action.
+- **FR-014**: After a practice item is correctly completed, Space and Enter MUST share the same reveal-then-advance state: either key may reveal fallback context on the first press, and either key may advance on the next press.
 
 ### Key Entities
 
@@ -89,19 +98,20 @@ As a learner, I want to open the source for a fallback sentence by clicking its 
 ### Measurable Outcomes
 
 - **SC-001**: In usability testing, at least 90% of learners can complete a word, reveal its context, and advance to the next word without assistance on their first attempt.
-- **SC-002**: In acceptance tests, the first post-completion Space reveals context without advancing, and the second Space advances, in 100% of tested practice flows.
-- **SC-003**: At least 95% of displayed fallback boxes contain the practiced word or phrase and visibly distinguish its occurrence.
+- **SC-002**: In acceptance tests, the first post-completion Space or Enter reveals context without advancing, and the next Space or Enter advances, in 100% of tested practice flows, including mixed-key sequences.
+- **SC-003**: Against a fixed corpus of 20 source-page fixtures with uniquely locatable quotes, at least 19 fixtures MUST produce a fallback sentence containing the exact practiced word or phrase with the correct match range. Ambiguous or unavailable source fixtures are tested separately and MUST produce no fallback card.
 - **SC-004**: In all multi-context acceptance tests, distinct available contexts are shown separately and duplicate contexts are not repeated.
 - **SC-005**: At least 90% of learners who want to inspect a source can open it by selecting its fallback box without assistance.
 - **SC-006**: Revealing or opening context changes neither the recorded accuracy nor the completion outcome for the practice item in 100% of acceptance tests.
 
 ## Assumptions
 
-- Context is drawn from source material associated with the learner's imported vocabulary and is shown only when a sentence containing the practiced text can be identified.
-- Multiple boxes represent distinct sentence contexts associated with the practiced vocabulary item, including contexts from separate source occurrences; identical sentences are deduplicated for that item.
+- Context is drawn from the original source page associated with the learner's imported vocabulary and is shown only when the page is available and a sentence containing the practiced text can be identified around the annotation's highlighted location.
+- Multiple boxes represent distinct sentence contexts associated with the practiced vocabulary item, including contexts from separate source occurrences. Sentences are deduplicated per item after Unicode Form C normalization, trimming, whitespace-run collapse to one space, and invariant case-insensitive comparison; punctuation remains significant. Duplicate cards retain the first safe source after deterministic URI and annotation-ID ordering.
 - A context box opens its associated source at the source's available location; precise in-document positioning is not required.
 - If context or a source link is unavailable, practice remains usable and does not block progression.
 - Existing correct/incorrect typing feedback and practice result calculations remain unchanged.
+- After correct completion, Enter is an alternative to Space for revealing fallback context and advancing; both keys operate on the same two-step sequence.
 - For phrases, spaces within the expected phrase are typed as part of that phrase; the two-Space sequence starts only after the phrase is complete.
 
 ## Out of Scope

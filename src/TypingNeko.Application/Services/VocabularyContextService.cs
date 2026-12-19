@@ -1,0 +1,166 @@
+using System.Text;
+using Microsoft.EntityFrameworkCore;
+using TypingNeko.Application.Contracts;
+using TypingNeko.Domain.Entities;
+using TypingNeko.Domain.Enums;
+using TypingNeko.Domain.Services;
+using TypingNeko.Infrastructure.Hypothesis;
+using TypingNeko.Infrastructure.Persistence;
+
+namespace TypingNeko.Application.Services;
+
+public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePageProvider sourcePageProvider)
+{
+    private static readonly TimeSpan ResolutionTimeout = TimeSpan.FromSeconds(15);
+
+    public async Task<VocabularyContextResult> ResolveAsync(
+        Guid sessionId,
+        Guid learnerId,
+        Guid vocabularyEntryId,
+        CancellationToken cancellationToken = default)
+    {
+        var session = await db.PracticeSessions.SingleOrDefaultAsync(
+            x => x.Id == sessionId && x.LearnerId == learnerId && x.Status == SessionStatus.Active,
+            cancellationToken);
+        if (session?.GroupId is not { Length: > 0 } groupId)
+            throw new InvalidOperationException("Active practice session was not found.");
+
+        var entry = await db.VocabularyEntries.SingleOrDefaultAsync(
+            x => x.Id == vocabularyEntryId && x.LearnerId == learnerId && x.GroupId == groupId,
+            cancellationToken);
+        if (entry is null)
+            throw new InvalidOperationException("Vocabulary entry was not found in this practice session.");
+
+        var hasSuccessfulAttempt = await db.PracticeAttempts.AnyAsync(
+            x => x.SessionId == sessionId && x.VocabularyEntryId == vocabularyEntryId && x.Completed,
+            cancellationToken);
+        if (!hasSuccessfulAttempt)
+            throw new InvalidOperationException("Vocabulary context is available only after a correct typing attempt.");
+
+        var annotations = (await db.HypothesisAnnotations
+                .Where(x => x.LearnerId == learnerId && x.GroupId == groupId)
+                .ToListAsync(cancellationToken))
+            .Where(x => string.Equals(TypingRules.Normalize(x.HighlightText), entry.NormalizedText, StringComparison.Ordinal))
+            .OrderBy(x => CanonicalUri(x.Uri), StringComparer.Ordinal)
+            .ThenBy(x => x.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var now = DateTimeOffset.UtcNow;
+        var staleAnnotations = annotations
+            .Where(annotation => !HasValidCachedContext(annotation) || !AnnotationContextCachePolicy.IsFresh(annotation, now))
+            .ToList();
+
+        if (staleAnnotations.Count > 0)
+        {
+            var requests = staleAnnotations
+                .Where(x => SourceUriPolicy.TryValidate(x.Uri, out _))
+                .Select(x => new SourceQuoteRequest(x.Id, new Uri(x.Uri), x.HighlightText, x.SelectorPrefix, x.SelectorSuffix))
+                .ToArray();
+
+            IReadOnlyDictionary<string, SourceSentenceResult> results = new Dictionary<string, SourceSentenceResult>();
+            if (requests.Length > 0)
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                deadline.CancelAfter(ResolutionTimeout);
+                try
+                {
+                    results = await sourcePageProvider.ResolveSentencesAsync(requests, deadline.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // A source timeout is an unavailable context, not a practice failure.
+                }
+                catch (HttpRequestException)
+                {
+                    // External source failure must not block typing practice.
+                }
+                catch (IOException)
+                {
+                    // External source failure must not block typing practice.
+                }
+            }
+
+            foreach (var annotation in staleAnnotations)
+            {
+                var result = results.GetValueOrDefault(annotation.Id, SourceSentenceResult.Unavailable);
+                if (result.IsAvailable &&
+                    result.MatchStart >= 0 && result.MatchLength > 0 &&
+                    result.MatchStart + result.MatchLength <= result.Sentence!.Length)
+                {
+                    annotation.ContextStatus = HypothesisContextStatus.Available;
+                    annotation.ContextSentence = result.Sentence;
+                    annotation.ContextMatchStart = result.MatchStart;
+                    annotation.ContextMatchLength = result.MatchLength;
+                }
+                else
+                {
+                    annotation.ContextStatus = HypothesisContextStatus.Unavailable;
+                    annotation.ContextSentence = null;
+                    annotation.ContextMatchStart = null;
+                    annotation.ContextMatchLength = null;
+                }
+                annotation.ContextFetchedAtUtc = now;
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        var contexts = annotations
+            .Where(HasValidCachedContext)
+            .Select(annotation => new FallbackContextDto(
+                annotation.Id,
+                annotation.ContextSentence!,
+                annotation.ContextMatchStart!.Value,
+                annotation.ContextMatchLength!.Value,
+                SourceUriPolicy.TryValidate(annotation.Uri, out var sourceUri) ? sourceUri!.AbsoluteUri : null))
+            .GroupBy(context => NormalizeSentence(context.Sentence), StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .ToArray();
+
+        return contexts.Length == 0
+            ? new VocabularyContextResult("unavailable", [], "Context is not available for this word.")
+            : new VocabularyContextResult("available", contexts);
+    }
+
+    private static bool HasValidCachedContext(HypothesisAnnotation annotation)
+    {
+        if (annotation.ContextStatus != HypothesisContextStatus.Available ||
+            annotation.ContextSentence is not { } sentence ||
+            sentence.Length is <= 0 or > 2000 ||
+            annotation.ContextMatchStart is not >= 0 ||
+            annotation.ContextMatchLength is not > 0)
+        {
+            return false;
+        }
+
+        var start = annotation.ContextMatchStart.Value;
+        var length = annotation.ContextMatchLength.Value;
+        return start + length <= sentence.Length;
+    }
+
+    private static string CanonicalUri(string value)
+    {
+        if (!SourceUriPolicy.TryValidate(value, out var uri)) return "~" + value;
+        var builder = new UriBuilder(uri!) { Fragment = string.Empty };
+        return builder.Uri.AbsoluteUri;
+    }
+
+    private static string NormalizeSentence(string sentence)
+    {
+        var normalized = sentence.Normalize(NormalizationForm.FormC);
+        var result = new StringBuilder(normalized.Length);
+        var pendingSpace = false;
+        foreach (var character in normalized.Trim())
+        {
+            if (char.IsWhiteSpace(character))
+            {
+                pendingSpace = result.Length > 0;
+                continue;
+            }
+            if (pendingSpace) result.Append(' ');
+            result.Append(character);
+            pendingSpace = false;
+        }
+        return result.ToString();
+    }
+}

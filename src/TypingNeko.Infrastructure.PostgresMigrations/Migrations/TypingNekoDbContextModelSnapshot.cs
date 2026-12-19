@@ -17,7 +17,7 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.4")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -26,6 +26,23 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                 {
                     b.Property<string>("Id")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ContextFetchedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("ContextMatchLength")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ContextMatchStart")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContextSentence")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("ContextStatus")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<string>("GroupId")
                         .IsRequired()
@@ -42,6 +59,14 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
 
                     b.Property<Guid>("LearnerId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("SelectorPrefix")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("SelectorSuffix")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.Property<string>("TagsJson")
                         .IsRequired()
@@ -71,11 +96,11 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                     b.Property<string>("HypothesisUserId")
                         .HasColumnType("text");
 
-                    b.Property<string>("ProtectedApiToken")
-                        .HasColumnType("text");
-
                     b.Property<bool>("IsEnabled")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("ProtectedApiToken")
+                        .HasColumnType("text");
 
                     b.Property<DateTimeOffset?>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -132,6 +157,10 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                     b.Property<DateTimeOffset>("CreatedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("DisplayName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("GoogleEmail")
                         .HasMaxLength(320)
                         .HasColumnType("character varying(320)");
@@ -140,14 +169,10 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
-                    b.Property<string>("VocabularyTagsJson")
-                        .HasColumnType("text");
-
-                    b.Property<string>("DisplayName")
-                        .IsRequired()
-                        .HasColumnType("text");
-
                     b.Property<string>("SettingsJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("VocabularyTagsJson")
                         .HasColumnType("text");
 
                     b.HasKey("Id");

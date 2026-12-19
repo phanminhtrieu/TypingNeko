@@ -12,6 +12,7 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Npgsql;
 using TypingNeko.App.Authentication;
 using TypingNeko.App.Components;
+using TypingNeko.Application.Contracts;
 using TypingNeko.Application.Services;
 using TypingNeko.Domain.Entities;
 using TypingNeko.Infrastructure.Hypothesis;
@@ -185,12 +186,18 @@ builder.Services.AddHttpClient<HypothesisApiClient>(client =>
     client.BaseAddress = new Uri("https://hypothes.is/api/");
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+builder.Services.AddSingleton<SourceSentenceExtractor>();
+builder.Services.AddHttpClient<ISourcePageProvider, SourcePageProvider>(client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+}).ConfigurePrimaryHttpMessageHandler(SafeSourceHttpHandler.Create);
 builder.Services.AddScoped<GoogleWorkspaceService>();
 builder.Services.AddScoped<CurrentWorkspaceAccessor>();
 builder.Services.AddScoped<HypothesisAccountService>();
 builder.Services.AddScoped<VocabularyTagService>();
 builder.Services.AddTransient<IClaimsTransformation, GoogleWorkspaceClaimsTransformation>();
 builder.Services.AddScoped<HypothesisSyncService>();
+builder.Services.AddScoped<VocabularyContextService>();
 builder.Services.AddScoped<VocabularyService>();
 builder.Services.AddScoped<PracticeSessionService>();
 builder.Services.AddScoped<PracticeProgressService>();

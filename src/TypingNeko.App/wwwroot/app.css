@@ -249,6 +249,7 @@ kbd { border: 1px solid #4b4943; border-radius: 5px; padding: 2px 5px; color: #a
 .single-word-test {
     min-height: 320px;
     display: grid;
+    grid-template-rows: minmax(180px, 1fr) auto auto;
     place-items: center;
     outline: none;
     cursor: text;
@@ -375,4 +376,112 @@ kbd { border: 1px solid #4b4943; border-radius: 5px; padding: 2px 5px; color: #a
     .typing-footer > span { display: none; }
     .single-word-test { min-height: 260px; }
     .single-word { font-size: clamp(2.2rem, 12vw, 4.2rem); }
+}
+
+.fallback-context {
+    width: min(760px, 92vw);
+    display: grid;
+    gap: 10px;
+    margin: 8px auto 20px;
+}
+
+.fallback-context[hidden] {
+    display: none;
+}
+
+.fallback-card,
+.fallback-loading p,
+.fallback-unavailable p {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid #35383a;
+    border-radius: 10px;
+    background: #1b1d1d;
+    color: #d5d1c7;
+    padding: 14px 16px;
+    font-family: 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
+    font-size: .92rem;
+    line-height: 1.55;
+    text-decoration: none;
+}
+
+.fallback-card mark {
+    color: #78c991;
+    background: rgba(120, 201, 145, .12);
+    border-radius: 3px;
+    box-shadow: 0 0 0 2px rgba(120, 201, 145, .08);
+}
+
+a.fallback-card:hover,
+a.fallback-card:focus-visible {
+    border-color: #78c991;
+    outline: none;
+    transform: translateY(-1px);
+}
+
+.fallback-loading p,
+.fallback-unavailable p {
+    margin: 0;
+    color: #aaa69c;
+}
+
+.context-hint {
+    width: min(760px, 92vw);
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    min-height: 28px;
+    margin: -32px 0 18px;
+    color: #d9a35f;
+    font-family: 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
+    font-size: clamp(.78rem, 1.25vw, 1rem);
+    font-weight: 700;
+    letter-spacing: .02em;
+    text-align: center;
+}
+
+.context-hint kbd {
+    color: #d9a35f;
+    font: inherit;
+}
+
+.fallback-loading {
+    justify-items: center;
+}
+
+.context-loading-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    color: #aaa69c;
+    font-family: 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
+    font-size: .92rem;
+}
+
+.context-spinner {
+    width: 18px;
+    height: 18px;
+    border: 2px solid #4a4d4c;
+    border-top-color: #d9a35f;
+    border-radius: 50%;
+    animation: context-spin 700ms linear infinite;
+}
+
+@keyframes context-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .context-spinner {
+        animation-duration: 1.8s;
+    }
+}
+
+.context-continue-hint {
+    display: block;
+    margin-top: 2px;
+    color: #d9a35f;
+    font-size: .78rem;
 }

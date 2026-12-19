@@ -30,7 +30,8 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
     const singleWordEl = typingArea.querySelector('[data-role="single-word"]');
     const modeLabelEl = shell?.querySelector('[data-role="mode-label"]') ?? null;
     const wpmEl = shell?.querySelector('[data-role="wpm-value"]') ?? null;
-    const hintEl = shell?.querySelector('[data-role="typing-hint"]') ?? null;
+    const contextHintEl = typingArea.querySelector('[data-role="context-hint"]') ?? null;
+    const hintEl = contextHintEl;
 
     if (!singleWordEl) return;
 
@@ -48,6 +49,9 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
         typedWord: "",
         correctCharacters: 0,
         startedAtMs: null,
+        state: "typing",
+        contextLoading: false,
+        attemptPersisted: false,
         isCompleting: false,
         persistChain: Promise.resolve(),
         letterEls: [],
@@ -92,8 +96,14 @@ function handleTypingKeyDown(session, event) {
 
     if (event.key === "Backspace") {
         event.preventDefault();
+        if (session.state === "context-visible" || session.state === "loading") return;
+        if (session.state === "completed") {
+            session.state = "typing";
+            clearFallback(session);
+        }
         if (session.typedWord.length > 0) {
             session.typedWord = session.typedWord.slice(0, -1);
+            session.state = "typing";
             renderTypedState(session, session.typedWord.length - 1);
         }
         return;
@@ -102,6 +112,25 @@ function handleTypingKeyDown(session, event) {
     if (session.currentIndex >= session.words.length) return;
 
     const currentWord = session.words[session.currentIndex].text;
+
+    if (session.state === "completed" && (event.key === " " || event.key === "Enter")) {
+        event.preventDefault();
+        if (event.repeat) return;
+        revealCurrentContext(session);
+        return;
+    }
+
+    if (session.state === "context-visible" && (event.key === " " || event.key === "Enter")) {
+        event.preventDefault();
+        if (event.repeat) return;
+        advanceCurrentWord(session);
+        return;
+    }
+
+    if (session.state === "loading") {
+        if (event.key === " " || event.key === "Enter") event.preventDefault();
+        return;
+    }
 
     if (event.key === " ") {
         event.preventDefault();
@@ -150,6 +179,11 @@ function mountCurrentWord(session) {
     singleWordEl.textContent = "";
     session.extraEls = [];
     session.letterEls = [];
+    session.typedWord = "";
+    session.state = "typing";
+    session.contextLoading = false;
+    session.attemptPersisted = false;
+    clearFallback(session);
 
     const fragment = document.createDocumentFragment();
     for (let i = 0; i < word.length; i++) {
@@ -169,6 +203,177 @@ function mountCurrentWord(session) {
         session.hintEl.innerHTML = word.includes(" ")
             ? "type the phrase, then press <kbd>space</kbd>"
             : "type the word, then press <kbd>space</kbd>";
+    }
+}
+
+function submitCurrentWord(session) {
+    const wordObj = session.words[session.currentIndex];
+    if (session.typedWord !== wordObj.text) {
+        triggerShake(session);
+        return;
+    }
+
+    if (session.state === "typing") {
+        session.state = "completed";
+        session.attemptPersisted = true;
+        session.persistChain = session.persistChain
+            .then(() => session.dotNetReference.invokeMethodAsync(
+                "RecordAttemptFromClientAsync",
+                session.sessionId,
+                wordObj.id,
+                session.typedWord))
+            .catch(() => {});
+
+        revealCurrentContext(session);
+    }
+}
+
+function revealCurrentContext(session) {
+    if (session.state !== "completed") return;
+    session.state = "loading";
+    session.contextLoading = true;
+    renderFallbackLoading(session);
+
+    if (session.hintEl) {
+        session.hintEl.innerHTML = "finding context… then press <kbd>space</kbd> to continue";
+    }
+
+    const wordObj = session.words[session.currentIndex];
+    void session.persistChain
+        .then(() => session.dotNetReference.invokeMethodAsync(
+            "ResolveContextFromClientAsync",
+            session.sessionId,
+            wordObj.id))
+        .then((result) => {
+            if (activeSession !== session || session.state !== "loading") return;
+            renderFallbackResult(session, result);
+            session.contextLoading = false;
+            session.state = "context-visible";
+        })
+        .catch(() => {
+            if (activeSession !== session) return;
+            renderFallbackUnavailable(session);
+            session.contextLoading = false;
+            session.state = "context-visible";
+            if (session.hintEl) {
+                session.hintEl.innerHTML = "press <kbd>space</kbd> or <kbd>Enter</kbd> to continue";
+            }
+        });
+}
+
+function advanceCurrentWord(session) {
+    const wordObj = session.words[session.currentIndex];
+    const submittedSessionId = session.sessionId;
+
+    session.completedCount++;
+    session.currentIndex++;
+    updateWpm(session);
+
+    if (session.currentIndex < session.words.length) {
+        mountCurrentWord(session);
+        return;
+    }
+
+    session.isCompleting = true;
+    if (session.modeLabelEl) {
+        session.modeLabelEl.textContent = `${session.completedCount} / ${session.words.length}`;
+    }
+
+    const finalWpm = computeWpm(session);
+    void session.persistChain.then(() =>
+        session.dotNetReference.invokeMethodAsync(
+            "CompleteSessionFromClientAsync",
+            submittedSessionId,
+            finalWpm));
+}
+
+function clearFallback(session) {
+    if (!session.fallbackEl) return;
+    session.fallbackEl.replaceChildren();
+    session.fallbackEl.className = "fallback-context";
+    session.fallbackEl.hidden = true;
+}
+
+function renderFallbackLoading(session) {
+    if (session.hintEl) {
+        session.hintEl.replaceChildren();
+        const status = document.createElement("span");
+        status.className = "context-loading-status";
+        const spinner = document.createElement("span");
+        spinner.className = "context-spinner";
+        spinner.setAttribute("aria-hidden", "true");
+        const text = document.createElement("span");
+        text.textContent = "Finding source context…";
+        status.append(spinner, text);
+        session.hintEl.append(status);
+    }
+
+    if (session.fallbackEl) {
+        session.fallbackEl.hidden = true;
+        session.fallbackEl.replaceChildren();
+    }
+}
+
+function renderFallbackUnavailable(session) {
+    if (session.hintEl) {
+        session.hintEl.textContent = "Source context unavailable — press space or Enter to continue";
+    }
+
+    if (session.fallbackEl) {
+        session.fallbackEl.hidden = true;
+        session.fallbackEl.replaceChildren();
+    }
+}
+
+function renderFallbackResult(session, result) {
+    const contexts = result?.contexts;
+    if (!Array.isArray(contexts) || contexts.length === 0) {
+        renderFallbackUnavailable(session);
+        return;
+    }
+
+    if (session.hintEl) {
+        session.hintEl.replaceChildren();
+
+        for (const context of contexts) {
+            const card = context.sourceUri
+                ? document.createElement("a")
+                : document.createElement("article");
+
+            card.className = "fallback-card";
+            if (context.sourceUri) {
+                card.href = context.sourceUri;
+                card.target = "_blank";
+                card.rel = "noopener noreferrer";
+                card.setAttribute("aria-label", "Open source context in a new tab");
+            }
+
+            const sentence = String(context.sentence ?? "");
+            const start = Math.max(0, Number(context.matchStart) || 0);
+            const length = Math.max(0, Number(context.matchLength) || 0);
+            card.append(document.createTextNode(sentence.slice(0, start)));
+
+            if (length > 0 && start + length <= sentence.length) {
+                const mark = document.createElement("mark");
+                mark.textContent = sentence.slice(start, start + length);
+                card.append(mark);
+                card.append(document.createTextNode(sentence.slice(start + length)));
+            } else {
+                card.append(document.createTextNode(sentence.slice(start)));
+            }
+
+            session.hintEl.append(card);
+        }
+
+        const continueHint = document.createElement("span");
+        continueHint.className = "context-continue-hint";
+        continueHint.innerHTML = "press <kbd>space</kbd> or <kbd>Enter</kbd> to continue";
+        session.hintEl.append(continueHint);
+    }
+
+    if (session.fallbackEl) {
+        session.fallbackEl.hidden = true;
+        session.fallbackEl.replaceChildren();
     }
 }
 
@@ -234,47 +439,6 @@ function scheduleTypedAnimation(session, element) {
             element.classList.add("just-typed");
         }
     });
-}
-
-function submitCurrentWord(session) {
-    const wordObj = session.words[session.currentIndex];
-    if (session.typedWord !== wordObj.text) {
-        triggerShake(session);
-        return;
-    }
-
-    const submittedSessionId = session.sessionId;
-    const submittedText = session.typedWord;
-
-    session.typedWord = "";
-    session.completedCount++;
-    session.currentIndex++;
-    updateWpm(session);
-
-    session.persistChain = session.persistChain
-        .then(() => session.dotNetReference.invokeMethodAsync(
-            "RecordAttemptFromClientAsync",
-            submittedSessionId,
-            wordObj.id,
-            submittedText))
-        .catch(() => {});
-
-    if (session.currentIndex < session.words.length) {
-        mountCurrentWord(session);
-        return;
-    }
-
-    session.isCompleting = true;
-    if (session.modeLabelEl) {
-        session.modeLabelEl.textContent = `${session.completedCount} / ${session.words.length}`;
-    }
-
-    const finalWpm = computeWpm(session);
-    void session.persistChain.then(() =>
-        session.dotNetReference.invokeMethodAsync(
-            "CompleteSessionFromClientAsync",
-            submittedSessionId,
-            finalWpm));
 }
 
 function triggerShake(session) {

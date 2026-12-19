@@ -149,16 +149,21 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
             .Where(x => x.Tags.Any(tag => eligibleTags.Contains(tag.Trim())))
             .GroupBy(x => x.Id, StringComparer.Ordinal)
             .Select(x => x.First())
-            .Select(x => new
+            .Select(x =>
             {
-                x.Id,
-                Uri = x.Uri ?? string.Empty,
-                Highlight = x.Target
+                var quoteSelector = x.Target
                     .SelectMany(t => t.Selector)
-                    .Select(s => s.Exact)
-                    .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? x.Text,
-                x.Updated,
-                TagsJson = JsonSerializer.Serialize(x.Tags)
+                    .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.Exact));
+                return new
+                {
+                    x.Id,
+                    Uri = x.Uri ?? string.Empty,
+                    Highlight = quoteSelector?.Exact ?? x.Text,
+                    SelectorPrefix = quoteSelector?.Prefix,
+                    SelectorSuffix = quoteSelector?.Suffix,
+                    x.Updated,
+                    TagsJson = JsonSerializer.Serialize(x.Tags)
+                };
             })
             .Where(x => !string.IsNullOrWhiteSpace(x.Highlight))
             .ToList();
@@ -197,16 +202,25 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                     GroupId = groupId,
                     Uri = candidate.Uri,
                     HighlightText = display,
+                    SelectorPrefix = candidate.SelectorPrefix,
+                    SelectorSuffix = candidate.SelectorSuffix,
                     TagsJson = candidate.TagsJson,
                     UpdatedAtUtc = candidate.Updated ?? DateTimeOffset.UtcNow
                 });
             }
             else
             {
+                if (AnnotationContextCachePolicy.SourceChanged(
+                        annotation, candidate.Uri, display, candidate.SelectorPrefix, candidate.SelectorSuffix))
+                {
+                    AnnotationContextCachePolicy.Invalidate(annotation);
+                }
                 annotation.LearnerId = learnerId;
                 annotation.GroupId = groupId;
                 annotation.Uri = candidate.Uri;
                 annotation.HighlightText = display;
+                annotation.SelectorPrefix = candidate.SelectorPrefix;
+                annotation.SelectorSuffix = candidate.SelectorSuffix;
                 annotation.TagsJson = candidate.TagsJson;
                 annotation.UpdatedAtUtc = candidate.Updated ?? annotation.UpdatedAtUtc;
                 annotation.LastObservedAtUtc = DateTimeOffset.UtcNow;

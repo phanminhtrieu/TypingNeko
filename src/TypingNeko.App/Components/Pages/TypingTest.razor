@@ -10,6 +10,7 @@
 @inject VocabularyTagService TagService
 @inject CurrentWorkspaceAccessor Workspace
 @inject IJSRuntime JS
+@inject VocabularyContextService ContextService
 @implements IAsyncDisposable
 
 <PageTitle>Practice</PageTitle>
@@ -89,20 +90,12 @@
                     }
                 </div>
             }
+            <div class="context-hint" data-role="context-hint" aria-live="polite"></div>
+            <div class="fallback-context" data-role="fallback-context" hidden aria-live="polite"></div>
         </section>
 
         <footer class="typing-footer" @key="@($"footer-{sessionId}")">
             <button type="button" class="restart-button" @onclick="RestartAsync">restart <kbd>tab</kbd></button>
-            <span data-role="typing-hint">
-                @if (testWords.Count > 0 && testWords[0].DisplayText.Contains(' '))
-                {
-                    <text>type the phrase, then press <kbd>space</kbd></text>
-                }
-                else
-                {
-                    <text>type the word, then press <kbd>space</kbd></text>
-                }
-            </span>
         </footer>
     }
 </main>
@@ -270,6 +263,21 @@
         }
 
         await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task<VocabularyContextResult> ResolveContextFromClientAsync(Guid targetSessionId, Guid entryId)
+    {
+        await dbLock.WaitAsync();
+        try
+        {
+            if (disposed || sessionId != targetSessionId) return new VocabularyContextResult("unavailable", [], "Practice session is unavailable.");
+            return await ContextService.ResolveAsync(targetSessionId, LearnerId, entryId);
+        }
+        finally
+        {
+            dbLock.Release();
+        }
     }
 
     private static string RoomUrl(string groupId) => $"/typing?groupId={System.Uri.EscapeDataString(groupId)}";

@@ -54,4 +54,8 @@ public sealed class HypothesisSelector
     public string? Type { get; set; }
     [JsonPropertyName("exact")]
     public string? Exact { get; set; }
+    [JsonPropertyName("prefix")]
+    public string? Prefix { get; set; }
+    [JsonPropertyName("suffix")]
+    public string? Suffix { get; set; }
 }
