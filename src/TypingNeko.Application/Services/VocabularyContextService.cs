@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using TypingNeko.Application.Contracts;
@@ -78,6 +79,10 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
                 {
                     // External source failure must not block typing practice.
                 }
+                catch (SocketException)
+                {
+                    // DNS and socket failures must not block typing practice.
+                }
             }
 
             foreach (var annotation in staleAnnotations)
@@ -113,6 +118,7 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
                 annotation.ContextMatchStart!.Value,
                 annotation.ContextMatchLength!.Value,
                 SourceUriPolicy.TryValidate(annotation.Uri, out var sourceUri) ? sourceUri!.AbsoluteUri : null))
+            .Concat(annotations.Select(CreateSelectorExcerpt).Where(context => context is not null).Select(context => context!))
             .GroupBy(context => NormalizeSentence(context.Sentence), StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
             .ToArray();
@@ -136,6 +142,30 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
         var start = annotation.ContextMatchStart.Value;
         var length = annotation.ContextMatchLength.Value;
         return start + length <= sentence.Length;
+    }
+
+    private static FallbackContextDto? CreateSelectorExcerpt(HypothesisAnnotation annotation)
+    {
+        if (annotation.ContextStatus != HypothesisContextStatus.Unavailable)
+            return null;
+
+        var prefix = annotation.SelectorPrefix ?? string.Empty;
+        var suffix = annotation.SelectorSuffix ?? string.Empty;
+        var exact = annotation.HighlightText;
+        if (string.IsNullOrWhiteSpace(exact) || prefix.Length + suffix.Length < 12)
+            return null;
+
+        var excerpt = string.Concat(prefix, exact, suffix);
+        if (excerpt.Length > 2000)
+            return null;
+
+        return new FallbackContextDto(
+            annotation.Id,
+            excerpt,
+            prefix.Length,
+            exact.Length,
+            SourceUriPolicy.TryValidate(annotation.Uri, out var sourceUri) ? sourceUri!.AbsoluteUri : null,
+            IsExcerpt: true);
     }
 
     private static string CanonicalUri(string value)

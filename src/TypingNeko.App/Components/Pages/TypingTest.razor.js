@@ -351,6 +351,13 @@ function renderFallbackResult(session, result) {
                 card.setAttribute("aria-label", "Open source context in a new tab");
             }
 
+            if (context.isExcerpt) {
+                const label = document.createElement("span");
+                label.className = "fallback-card-label";
+                label.textContent = "Hypothesis quote excerpt — full source context unavailable";
+                card.append(label);
+            }
+
             const sentence = String(context.sentence ?? "");
             const start = Math.max(0, Number(context.matchStart) || 0);
             const length = Math.max(0, Number(context.matchLength) || 0);

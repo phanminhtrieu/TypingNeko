@@ -5,3 +5,8 @@
 **/Data/*.db
 **/Data/*.db-*
 **/Data/DataProtectionKeys/
+Dockerfile*
+.dockerignore
+*.log*
+.env*
+coverage/

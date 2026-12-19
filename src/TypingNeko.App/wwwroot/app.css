@@ -413,6 +413,14 @@ kbd { border: 1px solid #4b4943; border-radius: 5px; padding: 2px 5px; color: #a
     box-shadow: 0 0 0 2px rgba(120, 201, 145, .08);
 }
 
+.fallback-card-label {
+    display: block;
+    margin-bottom: 8px;
+    color: #aaa69c;
+    font-size: .72rem;
+    font-weight: 500;
+}
+
 a.fallback-card:hover,
 a.fallback-card:focus-visible {
     border-color: #78c991;

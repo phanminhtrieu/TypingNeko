@@ -96,8 +96,8 @@
 
 **Purpose**: Confirm provider compatibility, security invariants, and complete acceptance scenarios.
 
-- [ ] T033 [P] Verify SQLite migration upgrade preserves existing annotations and defaults uncached contexts to `NotRequested` in `tests/TypingNeko.Application.Tests/DatabaseMigrationTests.cs`
-- [ ] T034 [P] Verify PostgreSQL model and migration metadata include all annotation context fields in `tests/TypingNeko.Application.Tests/DatabaseMigrationTests.cs`
+- [X] T033 [P] Verify SQLite migration upgrade preserves existing annotations and defaults uncached contexts to `NotRequested` in `tests/TypingNeko.Application.Tests/DatabaseMigrationTests.cs`
+- [X] T034 [P] Verify PostgreSQL model and migration metadata include all annotation context fields in `tests/TypingNeko.Application.Tests/DatabaseMigrationTests.cs`
 - [X] T035 Review page-source retrieval for DNS rebinding, IPv4-mapped IPv6/reserved addresses, 80/443 port policy, at most 3 revalidated redirects, 5-second per-source and 15-second aggregate deadlines, 16 KiB headers, 2 MiB identity-encoded body, 8/4 concurrency caps, proxy bypasses, and timeout enforcement in `src/TypingNeko.Infrastructure/Hypothesis/SafeSourceHttpHandler.cs` and `src/TypingNeko.Infrastructure/Hypothesis/SourcePageProvider.cs`
 - [ ] T036 Validate keyboard, multi-context, unavailable-source, safe-link, and unchanged-results scenarios from `specs/004-typing-context-fallback/quickstart.md`
 - [ ] T037 Run the full solution test suite with `dotnet test TypingNeko.slnx` and resolve feature-related regressions

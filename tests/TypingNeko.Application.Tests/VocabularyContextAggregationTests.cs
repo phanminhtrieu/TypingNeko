@@ -12,6 +12,67 @@ namespace TypingNeko.Application.Tests;
 public sealed class VocabularyContextAggregationTests
 {
     [Fact]
+    public async Task ReturnsLabeledSelectorExcerptWhenSourcePageCannotBeFetched()
+    {
+        var options = new DbContextOptionsBuilder<TypingNekoDbContext>()
+            .UseSqlite("Data Source=:memory:")
+            .Options;
+
+        await using var db = new TypingNekoDbContext(options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+
+        var learnerId = Guid.NewGuid();
+        var entry = new VocabularyEntry
+        {
+            LearnerId = learnerId,
+            GroupId = "room-a",
+            DisplayText = "cure",
+            NormalizedText = TypingRules.Normalize("cure"),
+            IsActive = true
+        };
+        var session = new PracticeSession
+        {
+            LearnerId = learnerId,
+            GroupId = "room-a",
+            Status = SessionStatus.Active
+        };
+        db.VocabularyEntries.Add(entry);
+        db.PracticeSessions.Add(session);
+        db.PracticeAttempts.Add(new PracticeAttempt
+        {
+            SessionId = session.Id,
+            VocabularyEntryId = entry.Id,
+            DisplayTextSnapshot = "cure",
+            TypedText = "cure",
+            Completed = true,
+            Status = AttemptStatus.Completed
+        });
+        db.HypothesisAnnotations.Add(new HypothesisAnnotation
+        {
+            Id = "annotation-1",
+            LearnerId = learnerId,
+            GroupId = "room-a",
+            Uri = "https://example.test/article",
+            HighlightText = "cure",
+            SelectorPrefix = "Fischer is the perfect ",
+            SelectorSuffix = " for this disease, because his games show the opposite.",
+            ContextStatus = HypothesisContextStatus.NotRequested
+        });
+        await db.SaveChangesAsync();
+
+        var service = new VocabularyContextService(db, new FakeSourcePageProvider());
+        var result = await service.ResolveAsync(session.Id, learnerId, entry.Id);
+
+        var excerpt = Assert.Single(result.Contexts);
+        Assert.Equal("available", result.Status);
+        Assert.True(excerpt.IsExcerpt);
+        Assert.Equal("Fischer is the perfect cure for this disease, because his games show the opposite.", excerpt.Sentence);
+        Assert.Equal("cure", excerpt.Sentence.Substring(excerpt.MatchStart, excerpt.MatchLength));
+        Assert.Equal("https://example.test/article", excerpt.SourceUri);
+    }
+
+    [Fact]
     public async Task AggregatesMultipleContextsPerRoomAndDeduplicatesIdenticalSentences()
     {
         var options = new DbContextOptionsBuilder<TypingNekoDbContext>()
@@ -58,6 +119,8 @@ public sealed class VocabularyContextAggregationTests
                 GroupId = "room-a",
                 Uri = "https://z.example.test/article",
                 HighlightText = "word",
+                SelectorPrefix = "Long preceding quote context ",
+                SelectorSuffix = " and trailing quote context.",
                 ContextStatus = HypothesisContextStatus.Available,
                 ContextSentence = "A word here.",
                 ContextMatchStart = 2,

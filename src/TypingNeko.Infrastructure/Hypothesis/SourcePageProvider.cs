@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 
 namespace TypingNeko.Infrastructure.Hypothesis;
@@ -49,7 +50,7 @@ public sealed class SourcePageProvider(HttpClient httpClient, SourceSentenceExtr
                         : extractor.Extract(html, request.Exact, request.Prefix, request.Suffix);
                 }
             }
-            catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException)
+            catch (Exception exception) when (exception is HttpRequestException or IOException or TaskCanceledException or SocketException)
             {
                 foreach (var request in group) results[request.AnnotationId] = SourceSentenceResult.Unavailable;
             }

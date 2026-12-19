@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using TypingNeko.Infrastructure.Hypothesis;
 
 namespace TypingNeko.Application.Tests;
@@ -84,6 +85,20 @@ public sealed class SafeSourcePageFetcherTests
 
         Assert.False(result.IsAvailable);
         Assert.Equal(4, handler.RequestedUris.Count);
+    }
+
+    [Fact]
+    public async Task MapsSocketFailuresToUnavailableContext()
+    {
+        var handler = new SourceContextTestHandler((_, _) =>
+            throw new SocketException((int)SocketError.HostNotFound));
+        using var client = new HttpClient(handler);
+        var provider = new SourcePageProvider(client, new SourceSentenceExtractor());
+
+        var result = await provider.ResolveSentenceAsync(
+            new Uri("https://public.example.test/article"), "word", null, null);
+
+        Assert.False(result.IsAvailable);
     }
 
     [Fact]
