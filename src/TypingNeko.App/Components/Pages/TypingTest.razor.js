@@ -27,13 +27,9 @@ export function unregisterCompletionShortcut() {
 export function scrollTraceToMostRecent() {
     const traceEl = document.querySelector("[data-role='word-trace']");
     const mostRecent = traceEl?.querySelector("[data-most-recent='true']");
-    if (!mostRecent) return;
+    if (!traceEl || !mostRecent) return;
 
-    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    mostRecent.scrollIntoView({
-        block: "nearest",
-        behavior: reduceMotion ? "auto" : "smooth"
-    });
+    smoothScrollTraceToRow(traceEl, mostRecent);
 }
 
 export function startPracticeSession(dotNetReference, typingArea, sessionId, words) {
@@ -66,6 +62,7 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
         currentIndex: 0,
         completedCount: 0,
         lastSubmittedIndex: null,
+        submittedIndexes: new Set(),
         resumeIndex: null,
         retryIndex: null,
         retryMode: false,
@@ -84,7 +81,17 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
         animationFrameId: null,
         keyDownHandler: null,
         traceClickHandler: null,
-        traceKeyDownHandler: null
+        traceKeyDownHandler: null,
+        pointerDown: false,
+        wheelDelta: 0,
+        traceDragMoved: false,
+        traceDragStartX: 0,
+        traceDragStartScrollX: 0,
+        traceDragLastX: 0,
+        traceDragLastScrollX: 0,
+        traceDragAnimationFrameId: null,
+        traceDragTouchId: null,
+        traceDragActive: false
     };
 
     session.keyDownHandler = (event) => handleTypingKeyDown(session, event);
@@ -93,11 +100,25 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
     traceEl?.addEventListener("click", session.traceClickHandler);
     session.traceKeyDownHandler = (event) => handleTraceKeyDown(session, event);
     traceEl?.addEventListener("keydown", session.traceKeyDownHandler);
+    session.tracePointerDownHandler = (event) => handleTracePointerDown(session, event);
+    session.tracePointerMoveHandler = (event) => handleTracePointerMove(session, event);
+    session.tracePointerUpHandler = (event) => handleTracePointerUp(session, event);
+    session.traceWheelHandler = (event) => handleTraceWheel(session, event);
+    traceEl?.addEventListener("pointerdown", session.tracePointerDownHandler);
+    traceEl?.addEventListener("pointermove", session.tracePointerMoveHandler);
+    traceEl?.addEventListener("pointerup", session.tracePointerUpHandler);
+    traceEl?.addEventListener("pointercancel", session.tracePointerUpHandler);
+    traceEl?.addEventListener("wheel", session.traceWheelHandler, { passive: false });
     activeSession = session;
 
     mountCurrentWord(session);
     updateTraceProgress(session);
     updateWpm(session);
+
+    typingArea.addEventListener("pointerdown", (event) => handleTracePointerDown(session, event));
+    typingArea.addEventListener("pointermove", (event) => handleTracePointerMove(session, event));
+    typingArea.addEventListener("pointerup", (event) => handleTracePointerUp(session, event));
+    typingArea.addEventListener("wheel", (event) => handleTraceWheel(session, event));
 }
 
 export function disposePracticeSession() {
@@ -116,6 +137,13 @@ export function disposePracticeSession() {
     }
     if (activeSession.traceEl && activeSession.traceKeyDownHandler) {
         activeSession.traceEl.removeEventListener("keydown", activeSession.traceKeyDownHandler);
+    }
+    if (activeSession.traceEl && activeSession.tracePointerDownHandler) {
+        activeSession.traceEl.removeEventListener("pointerdown", activeSession.tracePointerDownHandler);
+        activeSession.traceEl.removeEventListener("pointermove", activeSession.tracePointerMoveHandler);
+        activeSession.traceEl.removeEventListener("pointerup", activeSession.tracePointerUpHandler);
+        activeSession.traceEl.removeEventListener("pointercancel", activeSession.tracePointerUpHandler);
+        activeSession.traceEl.removeEventListener("wheel", activeSession.traceWheelHandler);
     }
     activeSession = null;
 }
@@ -220,6 +248,12 @@ function handleTraceKeyDown(session, event) {
 }
 
 function handleTraceClick(session, event) {
+    if (session.traceDragMoved) {
+        session.traceDragMoved = false;
+        event.preventDefault();
+        return;
+    }
+
     const button = event.target instanceof Element
         ? event.target.closest('[data-role="trace-retry"]')
         : null;
@@ -227,15 +261,18 @@ function handleTraceClick(session, event) {
 
     event.preventEvent?.();
     event.preventDefault();
-    startRetry(session);
+    const retryRow = button.closest("[data-trace-index]");
+    const retryIndex = Number(retryRow?.dataset.traceIndex);
+    startRetry(session, retryIndex);
 }
 
-function startRetry(session) {
-    if (session.retryMode || session.isCompleting || session.state === "context-visible" || session.state === "loading") return;
-    if (session.lastSubmittedIndex === null || session.currentIndex >= session.words.length) return;
+function startRetry(session, retryIndex) {
+    if (session.retryMode || session.isCompleting || session.state !== "typing") return;
+    if (!Number.isInteger(retryIndex) || !session.submittedIndexes.has(retryIndex)) return;
+    if (session.currentIndex >= session.words.length) return;
 
     session.resumeIndex = session.currentIndex;
-    session.retryIndex = session.lastSubmittedIndex;
+    session.retryIndex = retryIndex;
     session.retryMode = true;
     session.contextRequestId++;
     mountRetryWord(session);
@@ -246,7 +283,6 @@ function startRetry(session) {
 function mountRetryWord(session) {
     if (session.retryIndex === null) return;
 
-    session.currentIndex = session.retryIndex;
     mountCurrentWord(session);
 }
 
@@ -318,9 +354,8 @@ function submitCurrentWord(session) {
     if (session.state === "typing") {
         session.state = "submitted";
         session.attemptPersisted = true;
-        if (!session.retryMode) {
-            session.lastSubmittedIndex = targetIndex;
-        }
+        session.submittedIndexes.add(targetIndex);
+        session.lastSubmittedIndex = targetIndex;
         updateTraceProgress(session, true);
         session.persistChain = session.persistChain
             .then(() => session.dotNetReference.invokeMethodAsync(
@@ -368,6 +403,7 @@ function revealCurrentContext(session) {
 
 function advanceCurrentWord(session) {
     if (session.retryMode) {
+        session.submittedIndexes.add(session.retryIndex);
         session.lastSubmittedIndex = session.retryIndex;
         resumeNormalWord(session);
         return;
@@ -382,8 +418,8 @@ function advanceCurrentWord(session) {
     updateWpm(session);
 
     if (session.currentIndex < session.words.length) {
-        updateTraceProgress(session);
         mountCurrentWord(session);
+        updateTraceProgress(session);
         return;
     }
 
@@ -417,8 +453,6 @@ function updateTraceProgress(session, markSubmitted = false, isComplete = false)
 
     const rows = session.traceEl.querySelectorAll("[data-trace-index]");
     rows.forEach((row, index) => {
-        row.querySelector('[data-role="trace-retry"]')?.remove();
-
         const isCurrent = !isComplete && index === targetIndex;
         const isCompleted = isComplete || (
             session.retryMode
@@ -435,41 +469,41 @@ function updateTraceProgress(session, markSubmitted = false, isComplete = false)
         row.classList.toggle("completed", effectiveCompleted);
         row.classList.toggle("upcoming", !isCurrent && !effectiveCompleted);
         row.classList.toggle("most-recent", isRecent);
+
         if (isCurrent) {
             row.setAttribute("aria-current", "step");
         } else {
             row.removeAttribute("aria-current");
         }
 
-        const statusEl = row.querySelector(".word-trace-status");
-        if (statusEl) {
-            statusEl.textContent = isRecent ? `${status}, most recently submitted` : status;
-        }
+        const canRetry = !isComplete
+            && session.submittedIndexes.has(index)
+            && !session.retryMode
+            && session.state === "typing";
+        const existingWord = row.querySelector('[data-role="trace-word"], [data-role="trace-retry"]');
 
-        const retryEligible = !session.retryMode
-            && mostRecentIndex !== null
-            && normalCurrentIndex !== null
-            && mostRecentIndex < normalCurrentIndex
-            && normalCurrentIndex < session.words.length;
-        if (isRecent && !isComplete && retryEligible) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.className = "word-trace-retry";
-            button.dataset.role = "trace-retry";
-            button.dataset.retryIndex = String(index);
-            button.setAttribute("aria-label", `Retry ${session.words[index].text}`);
-            button.textContent = "retry";
-            row.append(button);
+        if (canRetry) {
+            if (existingWord?.getAttribute("data-role") !== "trace-retry") {
+                const retryWord = document.createElement("button");
+                retryWord.type = "button";
+                retryWord.className = "word-trace-word word-trace-retry";
+                retryWord.dataset.role = "trace-retry";
+                retryWord.setAttribute("aria-label", `Retry ${session.words[index].text}`);
+                retryWord.textContent = session.words[index].text;
+                existingWord?.replaceWith(retryWord);
+            }
+        } else if (existingWord?.getAttribute("data-role") === "trace-retry") {
+            const wordSpan = document.createElement("span");
+            wordSpan.className = "word-trace-word";
+            wordSpan.dataset.role = "trace-word";
+            wordSpan.textContent = session.words[index].text;
+            existingWord.replaceWith(wordSpan);
         }
     });
 
     const targetRow = session.traceEl.querySelector(`[data-trace-index="${targetIndex}"]`);
     if (targetRow) {
-        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        targetRow.scrollIntoView({
-            block: "nearest",
-            behavior: reduceMotion ? "auto" : "smooth"
-        });
+        smoothScrollTraceToRow(session.traceEl, targetRow);
     }
 }
 
@@ -673,4 +707,81 @@ function computeWpm(session) {
 function updateWpm(session) {
     if (!session.wpmEl) return;
     session.wpmEl.textContent = String(computeWpm(session));
+}
+
+function smoothScrollTraceToRow(traceEl, targetRow) {
+    if (!traceEl || !targetRow) return;
+
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const traceRect = traceEl.getBoundingClientRect();
+    const targetRect = targetRow.getBoundingClientRect();
+    const targetLeft = Math.max(0, Math.min(
+        traceEl.scrollWidth - traceEl.clientWidth,
+        traceEl.scrollLeft + targetRect.left - traceRect.left - (traceEl.clientWidth - targetRect.width) / 2
+   ));
+
+    if (reduceMotion) {
+        traceEl.scrollLeft = targetLeft;
+        return;
+    }
+
+    const startLeft = traceEl.scrollLeft;
+    const distance = targetLeft - startLeft;
+    if (Math.abs(distance) < 1) return;
+
+    if (traceEl._smoothScrollFrame) cancelAnimationFrame(traceEl._smoothScrollFrame);
+
+    const duration = 320;
+    const startedAt = performance.now();
+
+    const step = (now) => {
+        const progress = Math.min((now - startedAt) / duration, 1);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        traceEl.scrollLeft = startLeft + distance * eased;
+
+        if (progress < 1) {
+            traceEl._smoothScrollFrame = requestAnimationFrame(step);
+        } else {
+            traceEl._smoothScrollFrame = null;
+        }
+    };
+
+    traceEl._smoothScrollFrame = requestAnimationFrame(step);
+}
+
+function handleTracePointerDown(session, event) {
+    if (activeSession !== session || event.button !== 0) return;
+
+    session.traceDragActive = true;
+    session.traceDragMoved = false;
+    session.traceDragStartX = event.clientX;
+    session.traceDragStartScrollX = session.traceEl.scrollLeft;
+    session.traceEl.classList.add("is-dragging");
+    session.traceEl.setPointerCapture?.(event.pointerId);
+}
+
+function handleTracePointerMove(session, event) {
+    if (!session.traceDragActive || activeSession !== session) return;
+
+    const distance = event.clientX - session.traceDragStartX;
+    if (Math.abs(distance) > 4) session.traceDragMoved = true;
+    session.traceEl.scrollLeft = session.traceDragStartScrollX - distance;
+}
+
+function handleTracePointerUp(session, event) {
+    if (!session.traceDragActive) return;
+
+    session.traceDragActive = false;
+    session.traceEl.classList.remove("is-dragging");
+    session.traceEl.releasePointerCapture?.(event.pointerId);
+}
+
+function handleTraceWheel(session, event) {
+    if (activeSession !== session) return;
+
+    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    if (delta === 0) return;
+
+    event.preventDefault();
+    session.traceEl.scrollLeft += delta;
 }

@@ -15,9 +15,10 @@ Represents the visible progress projection for one active practice session.
 | `sessionId` | Guid | Identity of the practice session that owns this trace. | Trace updates apply only to the currently initialized session. |
 | `words` | Ordered list of `Session Word` | The session sequence as selected for practice. | Preserve source order; length is 1–100 in current UI, with 25/50/100 as maximum-count choices. |
 | `currentIndex` | Integer or absent | Index of the word currently accepting input. | In range `[0, words.Count)` while typing; absent after final completion. |
-| `lastSubmittedIndex` | Integer or absent | Index of the most recently accepted correct word submission. | Absent before any successful submission; updated only for a correct accepted submission. |
-| `resumeIndex` | Integer or absent | The current word to resume after retrying the most recently submitted word. | Set when a retry starts; cleared when returning to the suspended word or restarting the session. |
-| `retryIndex` | Integer or absent | Index currently being retried from the most-recently-submitted row. | Only set for a retry of the latest successful submission while another session word is current. |
+| `submittedIndexes` | Ordered set of integers | Indices that have accepted at least one correct submission. | Retains every submitted/completed row as retryable; reset on session replacement. |
+| `lastSubmittedIndex` | Integer or absent | Index of the most recently accepted correct word submission. | Absent before any successful submission; updated only for a correct accepted submission. May coexist with any earlier submitted indexes. |
+| `resumeIndex` | Integer or absent | The current word to resume after retrying any submitted/completed word. | Set when a retry starts; cleared when returning to the suspended word or restarting the session. |
+| `retryIndex` | Integer or absent | Index currently being retried from a submitted/completed row. | Set only for a retry of a submitted/completed row while another session word is current. |
 | `retryMode` | Boolean | Indicates that the displayed typing target is a temporary retry rather than the normal session cursor. | Does not change the normal cursor, completion count, sequence, or prior completed states. |
 | `phase` | `typing`, `submitted`, `context`, `completed` | Current high-level phase used to describe progression. | A correct submission enters submitted/context while the submitted row remains current; current position changes only on continue. |
 
@@ -31,7 +32,9 @@ Represents one occurrence in the trace and retains sequence identity even where 
 | `entryId` | Guid | Vocabulary entry identifier. | Comes from the session's selected vocabulary entry. |
 | `text` | String | Displayed typing target. | Must match the word sent to the active typing prompt. |
 | `status` | `upcoming`, `current`, `completed` | User-facing progression state. | Exactly one current word while a word is accepting input; all rows completed after final completion. |
+| `isSubmitted` | Boolean | Indicates that the row has accepted at least one correct submission. | Remains true across retries and normal progress; reset on session replacement. |
 | `isMostRecentlySubmitted` | Boolean | Marks the latest accepted correct submission. | At most one row true; false for all rows before first success; incorrect attempts do not change it. |
+| `isRetryable` | Boolean | Indicates that the row exposes a retry control during active normal practice. | True when `isSubmitted` and no context/loading phase or result is active. |
 
 ## State transitions
 
@@ -41,7 +44,7 @@ Represents one occurrence in the trace and retains sequence identity even where 
 4. **Continue with words remaining**: Increment `currentIndex`; previous row becomes completed; next row becomes current; all later rows remain upcoming; phase returns to `typing`.
 5. **Continue after final word**: Set phase `completed`, leave no current row, mark all rows completed, and retain the final row as most recently submitted.
 6. **New session identifier**: Discard prior transient progress and initialize from the new ordered session word list.
-7. **Retry most-recently-submitted word**: If a normal current word exists, save its index as `resumeIndex`, set `retryIndex = lastSubmittedIndex`, and set `retryMode = true`; leave the normal `currentIndex`, completed count, and row completion states unchanged. Discard the suspended word's partial input and display the retry word. Record a correct retry through the normal attempt persistence path and resolve its context. Once continued, set `retryMode = false`, restore the suspended normal current index, clear the retry/resume indexes, and start the resumed word with empty input. An incorrect retry leaves retry mode active. If there is no normal current word (including after final completion), do not start a retry.
+7. **Retry a submitted/completed word**: If normal practice has a current word and is not in loading/context phase, save that index as `resumeIndex`, set `retryIndex` to the activated submitted row, and set `retryMode = true`; leave the normal `currentIndex`, completed count, and row completion states unchanged. Discard the suspended word's partial input and display the retry word. Record a correct retry through the normal attempt persistence path and resolve its context. Once continued, set `retryMode = false`, restore the suspended normal current index, clear the retry/resume indexes, and start the resumed word with empty input. An incorrect retry leaves retry mode active. If there is no normal current word (including after final completion), do not start a retry.
 
 ## Attempt and result accounting
 
