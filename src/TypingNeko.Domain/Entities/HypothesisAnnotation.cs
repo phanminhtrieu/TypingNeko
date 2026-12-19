@@ -15,6 +15,7 @@ public sealed class HypothesisAnnotation
     public int? ContextMatchLength { get; set; }
     public DateTimeOffset? ContextFetchedAtUtc { get; set; }
     public string TagsJson { get; set; } = "[]";
+    public DateTimeOffset? CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
     public DateTimeOffset LastObservedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }

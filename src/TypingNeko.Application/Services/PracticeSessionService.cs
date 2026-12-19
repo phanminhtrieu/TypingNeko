@@ -33,21 +33,41 @@ public sealed class PracticeSessionService(TypingNekoDbContext db)
 
     public async Task<AttemptResult> SubmitAttemptAsync(Guid sessionId, Guid learnerId, Guid entryId, string typedText)
     {
-        var session = await db.PracticeSessions.SingleOrDefaultAsync(x => x.Id == sessionId && x.LearnerId == learnerId)
+        var session = await db.PracticeSessions
+            .Include(x => x.DailyPracticeAssignment)
+            .SingleOrDefaultAsync(x => x.Id == sessionId && x.LearnerId == learnerId)
             ?? throw new InvalidOperationException("Practice session was not found.");
-        var entry = await db.VocabularyEntries.SingleOrDefaultAsync(x =>
-            x.Id == entryId &&
-            x.LearnerId == learnerId &&
-            (session.GroupId == null || x.GroupId == session.GroupId))
-            ?? throw new InvalidOperationException("Vocabulary entry was not found.");
+        if (session.Status != SessionStatus.Active)
+            throw new InvalidOperationException("Practice session is no longer active.");
 
-        var existingCount = await db.PracticeAttempts.CountAsync(x => x.SessionId == sessionId && x.VocabularyEntryId == entryId);
-        var comparison = TypingRules.Compare(entry.DisplayText, typedText);
+        string targetText;
+        if (session.DailyPracticeAssignmentId is Guid assignmentId)
+        {
+            var word = await db.DailyPracticeAssignmentWords
+                .SingleOrDefaultAsync(x => x.Id == entryId && x.AssignmentId == assignmentId)
+                ?? throw new InvalidOperationException("The typing target is not part of this daily practice section.");
+            targetText = word.DisplayTextSnapshot;
+        }
+        else
+        {
+            targetText = await db.VocabularyEntries
+                .Where(x => x.Id == entryId && x.LearnerId == learnerId && (session.GroupId == null || x.GroupId == session.GroupId))
+                .Select(x => x.DisplayText)
+                .SingleOrDefaultAsync()
+                ?? throw new InvalidOperationException("Vocabulary entry was not found.");
+        }
+
+        Guid? dailyWordId = session.DailyPracticeAssignmentId is Guid ? entryId : null;
+        var existingCount = dailyWordId.HasValue
+            ? await db.PracticeAttempts.CountAsync(x => x.SessionId == sessionId && x.DailyPracticeAssignmentWordId == dailyWordId)
+            : await db.PracticeAttempts.CountAsync(x => x.SessionId == sessionId && x.VocabularyEntryId == entryId);
+        var comparison = TypingRules.CompareCaseInsensitive(targetText, typedText);
         var attempt = new PracticeAttempt
         {
             SessionId = sessionId,
             VocabularyEntryId = entryId,
-            DisplayTextSnapshot = entry.DisplayText,
+            DailyPracticeAssignmentWordId = dailyWordId,
+            DisplayTextSnapshot = targetText,
             TypedText = typedText,
             AccuracyPercent = comparison.AccuracyPercent,
             ErrorCount = comparison.ErrorCount,
@@ -73,13 +93,46 @@ public sealed class PracticeSessionService(TypingNekoDbContext db)
     {
         var session = await db.PracticeSessions.SingleOrDefaultAsync(x => x.Id == sessionId && x.LearnerId == learnerId)
             ?? throw new InvalidOperationException("Practice session was not found.");
+        if (session.Status != SessionStatus.Active)
+            throw new InvalidOperationException("Practice session is no longer active.");
+
+        if (session.DailyPracticeAssignmentId is Guid assignmentId)
+        {
+            var assignedWordIds = await db.DailyPracticeAssignmentWords
+                .Where(x => x.AssignmentId == assignmentId)
+                .Select(x => x.Id)
+                .ToListAsync();
+            var completedWordIds = await db.PracticeAttempts
+                .Where(x => x.SessionId == sessionId && x.Completed)
+                .Select(x => x.DailyPracticeAssignmentWordId)
+                .Where(x => x.HasValue)
+                .Select(x => x!.Value)
+                .Distinct()
+                .ToListAsync();
+            if (assignedWordIds.Count == 0 || assignedWordIds.Except(completedWordIds).Any())
+                throw new InvalidOperationException("A daily practice session cannot complete until every assigned word is completed.");
+        }
         var attempts = await db.PracticeAttempts.Where(x => x.SessionId == sessionId).ToListAsync();
 
         session.Status = SessionStatus.Completed;
         session.CompletedAtUtc = DateTimeOffset.UtcNow;
         session.ElapsedMilliseconds = Math.Max(0, (long)(session.CompletedAtUtc.Value - session.StartedAtUtc).TotalMilliseconds);
-        session.WordsAttempted = attempts.Select(x => x.VocabularyEntryId).Distinct().Count();
-        session.WordsCompleted = attempts.Where(x => x.Completed).Select(x => x.VocabularyEntryId).Distinct().Count();
+        if (session.DailyPracticeAssignmentId is not null)
+        {
+            session.WordsAttempted = attempts
+                .Where(x => x.DailyPracticeAssignmentWordId.HasValue)
+                .Select(x => x.DailyPracticeAssignmentWordId!.Value)
+                .Distinct().Count();
+            session.WordsCompleted = attempts
+                .Where(x => x.Completed && x.DailyPracticeAssignmentWordId.HasValue)
+                .Select(x => x.DailyPracticeAssignmentWordId!.Value)
+                .Distinct().Count();
+        }
+        else
+        {
+            session.WordsAttempted = attempts.Select(x => x.VocabularyEntryId).Distinct().Count();
+            session.WordsCompleted = attempts.Where(x => x.Completed).Select(x => x.VocabularyEntryId).Distinct().Count();
+        }
         session.AccuracyPercent = attempts.Count == 0 ? 100m : attempts.Average(x => x.AccuracyPercent);
 
         await db.SaveChangesAsync();

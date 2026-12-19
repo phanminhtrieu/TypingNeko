@@ -26,22 +26,48 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
         if (session?.GroupId is not { Length: > 0 } groupId)
             throw new InvalidOperationException("Active practice session was not found.");
 
-        var entry = await db.VocabularyEntries.SingleOrDefaultAsync(
-            x => x.Id == vocabularyEntryId && x.LearnerId == learnerId && x.GroupId == groupId,
-            cancellationToken);
-        if (entry is null)
-            throw new InvalidOperationException("Vocabulary entry was not found in this practice session.");
+        string normalizedText;
+        string? sourceAnnotationId = null;
 
-        var hasSuccessfulAttempt = await db.PracticeAttempts.AnyAsync(
-            x => x.SessionId == sessionId && x.VocabularyEntryId == vocabularyEntryId && x.Completed,
-            cancellationToken);
-        if (!hasSuccessfulAttempt)
-            throw new InvalidOperationException("Vocabulary context is available only after a correct typing attempt.");
+        if (session.DailyPracticeAssignmentId is Guid assignmentId)
+        {
+            var assignmentWord = await db.DailyPracticeAssignmentWords.SingleOrDefaultAsync(
+                x => x.Id == vocabularyEntryId && x.AssignmentId == assignmentId,
+                cancellationToken);
+            if (assignmentWord is null)
+                throw new InvalidOperationException("Daily typing target was not found in this practice session.");
+
+            normalizedText = TypingRules.Normalize(assignmentWord.DisplayTextSnapshot);
+            sourceAnnotationId = assignmentWord.SourceAnnotationId;
+
+            var hasSuccessfulAttempt = await db.PracticeAttempts.AnyAsync(
+                x => x.SessionId == sessionId && x.DailyPracticeAssignmentWordId == assignmentWord.Id && x.Completed,
+                cancellationToken);
+            if (!hasSuccessfulAttempt)
+                throw new InvalidOperationException("Vocabulary context is available only after a correct typing attempt.");
+        }
+        else
+        {
+            var entry = await db.VocabularyEntries.SingleOrDefaultAsync(
+                x => x.Id == vocabularyEntryId && x.LearnerId == learnerId && x.GroupId == groupId,
+                cancellationToken);
+            if (entry is null)
+                throw new InvalidOperationException("Vocabulary entry was not found in this practice session.");
+
+            normalizedText = entry.NormalizedText;
+            var hasSuccessfulAttempt = await db.PracticeAttempts.AnyAsync(
+                x => x.SessionId == sessionId && x.VocabularyEntryId == vocabularyEntryId && x.Completed,
+                cancellationToken);
+            if (!hasSuccessfulAttempt)
+                throw new InvalidOperationException("Vocabulary context is available only after a correct typing attempt.");
+        }
 
         var annotations = (await db.HypothesisAnnotations
                 .Where(x => x.LearnerId == learnerId && x.GroupId == groupId)
                 .ToListAsync(cancellationToken))
-            .Where(x => string.Equals(TypingRules.Normalize(x.HighlightText), entry.NormalizedText, StringComparison.Ordinal))
+            .Where(x => sourceAnnotationId is not null
+                ? string.Equals(x.Id, sourceAnnotationId, StringComparison.Ordinal)
+                : string.Equals(TypingRules.Normalize(x.HighlightText), normalizedText, StringComparison.Ordinal))
             .OrderBy(x => CanonicalUri(x.Uri), StringComparer.Ordinal)
             .ThenBy(x => x.Id, StringComparer.Ordinal)
             .ToList();

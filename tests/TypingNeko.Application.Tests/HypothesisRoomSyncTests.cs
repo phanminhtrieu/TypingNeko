@@ -64,7 +64,7 @@ public sealed class HypothesisRoomSyncTests
             if (path.EndsWith("/profile/groups", StringComparison.Ordinal))
                 return Json(HttpStatusCode.OK, "[{\"id\":\"room-a\",\"name\":\"Room A\",\"type\":\"private\"},{\"id\":\"room-b\",\"name\":\"Room B\",\"type\":\"private\"}]");
             Assert.Contains("group=room-a", request.RequestUri.Query, StringComparison.Ordinal);
-            return Json(HttpStatusCode.OK, "{\"rows\":[{\"id\":\"annotation-a\",\"uri\":\"https://example.org\",\"tags\":[\"vocab\"],\"target\":[{\"selector\":[{\"type\":\"TextQuoteSelector\",\"exact\":\"resilience\"}]}]}]}");
+            return Json(HttpStatusCode.OK, "{\"rows\":[{\"id\":\"annotation-a\",\"uri\":\"https://example.org\",\"tags\":[\"vocab\"],\"created\":\"2026-12-13T09:44:35Z\",\"updated\":\"2026-12-13T09:44:35Z\",\"target\":[{\"selector\":[{\"type\":\"TextQuoteSelector\",\"exact\":\"resilience\"}]}]}]}");
         });
         var service = CreateService(db, handler);
 

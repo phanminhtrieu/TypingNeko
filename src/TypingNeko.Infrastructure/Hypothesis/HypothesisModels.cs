@@ -36,6 +36,8 @@ public sealed class HypothesisAnnotationResponse
     public string? Text { get; set; }
     [JsonPropertyName("tags")]
     public List<string> Tags { get; set; } = [];
+    [JsonPropertyName("created")]
+    public DateTimeOffset? Created { get; set; }
     [JsonPropertyName("updated")]
     public DateTimeOffset? Updated { get; set; }
     [JsonPropertyName("target")]

@@ -199,6 +199,9 @@ builder.Services.AddTransient<IClaimsTransformation, GoogleWorkspaceClaimsTransf
 builder.Services.AddScoped<HypothesisSyncService>();
 builder.Services.AddScoped<VocabularyContextService>();
 builder.Services.AddScoped<VocabularyService>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<DailyPracticeCalendar>();
+builder.Services.AddScoped<DailyPracticeService>();
 builder.Services.AddScoped<PracticeSessionService>();
 builder.Services.AddScoped<PracticeProgressService>();
 

@@ -5,12 +5,14 @@
 @using TypingNeko.Domain.Entities
 @inject VocabularyService VocabularyService
 @inject PracticeSessionService PracticeService
+@inject DailyPracticeService DailyPracticeService
 @inject HypothesisSyncService SyncService
 @inject HypothesisAccountService AccountService
 @inject VocabularyTagService TagService
 @inject CurrentWorkspaceAccessor Workspace
 @inject IJSRuntime JS
 @inject VocabularyContextService ContextService
+@inject NavigationManager Navigation
 @implements IAsyncDisposable
 
 <PageTitle>Practice</PageTitle>
@@ -36,7 +38,7 @@
             }
         </section>
     }
-    else if (selectedRoom is null)
+    else if (selectedRoom is null && dailyAssignmentId is null)
     {
         <section class="typing-empty">
             <p class="typing-kicker">room unavailable</p>
@@ -47,7 +49,7 @@
     else if (available.Count == 0)
     {
         <section class="typing-empty">
-            <p class="typing-kicker">no words in @selectedRoom.Name</p>
+            <p class="typing-kicker">no words in @(selectedRoom?.Name ?? "this room")</p>
             <h1>Sync this room first.</h1>
             <a href="/" class="typing-link">go to dashboard</a>
         </section>
@@ -64,6 +66,10 @@
                     <div><strong>@((sessionResult.ElapsedMilliseconds / 1000.0).ToString("0.0"))s</strong><span>time</span></div>
                 </div>
                 <button type="button" class="restart-button" @onclick="RestartAsync">again <kbd>Esc</kbd></button>
+                @if (dailyReturn is not null)
+                {
+                    <a class="daily-return-link" href="@dailyReturn">back to daily schedule</a>
+                }
             </section>
             <WordTrace @key="sessionId" Words="testWords" CurrentIndex="null" LastSubmittedIndex="@(testWords.Count - 1)" IsComplete="true" SessionId="@(sessionId ?? Guid.Empty)" />
         </div>
@@ -72,12 +78,19 @@
     {
         <header class="typing-toolbar" @key="@($"toolbar-{sessionId}")">
             <div class="mode-label" data-role="mode-label">0 / @testWords.Count</div>
-            <div class="word-options" aria-label="Word count">
-                @foreach (var count in new[] { 25, 50, 100 })
-                {
-                    <button type="button" class="word-option @(wordCount == count ? "active" : null)" @onclick="() => ChangeWordCountAsync(count)">@count</button>
-                }
-            </div>
+            @if (dailyAssignmentId is null)
+            {
+                <div class="word-options" aria-label="Word count">
+                    @foreach (var count in new[] { 25, 50, 100 })
+                    {
+                        <button type="button" class="word-option @(wordCount == count ? "active" : null)" @onclick="() => ChangeWordCountAsync(count)">@count</button>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="word-options daily-mode-label">daily section</div>
+            }
             <div class="live-stat"><strong data-role="wpm-value">0</strong><span>wpm</span></div>
         </header>
 
@@ -127,11 +140,20 @@
     private int wordCount = 25;
     private int finalWpm;
     private SessionResultDto? sessionResult;
+    private Guid? dailyAssignmentId;
+    private string? dailyTimeZone;
+    private string? dailyReturn;
     private bool shouldFocus;
     private bool disposed;
 
     [SupplyParameterFromQuery(Name = "groupId")]
     public string? GroupId { get; set; }
+    [SupplyParameterFromQuery(Name = "dailySessionId")]
+    public Guid? DailySessionId { get; set; }
+    [SupplyParameterFromQuery(Name = "dailyTimeZone")]
+    public string? DailyTimeZone { get; set; }
+    [SupplyParameterFromQuery(Name = "dailyReturn")]
+    public string? DailyReturn { get; set; }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -140,10 +162,31 @@
         var result = await SyncService.GetRoomsAsync(LearnerId, token);
         rooms = result.Rooms;
         selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
-        available = selectedRoom is null
-            ? []
-            : await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, null, true);
-        if (available.Count > 0) await RestartAsync();
+        dailyTimeZone = DailyTimeZone;
+        dailyReturn = IsSafeDailyReturn(DailyReturn) ? DailyReturn : null;
+        if (DailySessionId is Guid dailySessionId)
+        {
+            var dailySession = await DailyPracticeService.LoadSessionAsync(LearnerId, dailySessionId, dailyTimeZone);
+            if (!dailySession.IsActive)
+            {
+                Navigation.NavigateTo(dailyReturn ?? $"/daily?groupId={Uri.EscapeDataString(dailySession.GroupId)}", replace: true);
+                return;
+            }
+            dailyAssignmentId = dailySession.AssignmentId;
+            available = dailySession.Words;
+            testWords = dailySession.Words;
+            sessionId = dailySession.SessionId;
+            sessionResult = null;
+            initializedSessionId = null;
+        }
+        else
+        {
+            dailyAssignmentId = null;
+            available = selectedRoom is null
+                ? []
+                : await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, null, true);
+            if (available.Count > 0) await RestartAsync();
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -201,7 +244,21 @@
 
     private async Task RestartAsync()
     {
-        if (available.Count == 0 || selectedRoom is null) return;
+        if (available.Count == 0) return;
+
+        if (dailyAssignmentId is Guid assignmentId)
+        {
+            var dailyStart = await DailyPracticeService.StartAssignmentAsync(LearnerId, assignmentId, dailyTimeZone);
+            testWords = dailyStart.Words;
+            sessionId = dailyStart.SessionId;
+            initializedSessionId = null;
+            sessionResult = null;
+            finalWpm = 0;
+            shouldFocus = true;
+            return;
+        }
+
+        if (selectedRoom is null) return;
 
         var random = Random.Shared;
         var nextWords = available
@@ -295,6 +352,8 @@
     }
 
     private static string RoomUrl(string groupId) => $"/typing?groupId={System.Uri.EscapeDataString(groupId)}";
+    private static bool IsSafeDailyReturn(string? value)
+        => !string.IsNullOrWhiteSpace(value) && value.StartsWith("/daily", StringComparison.Ordinal) && !value.StartsWith("//", StringComparison.Ordinal);
 
     public async ValueTask DisposeAsync()
     {

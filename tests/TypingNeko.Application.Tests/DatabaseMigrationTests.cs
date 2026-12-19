@@ -45,6 +45,7 @@ public sealed class DatabaseMigrationTests
         Assert.Equal(HypothesisRoom.LegacyGroupId, entry.GroupId);
         Assert.True(entry.IsActive);
         Assert.Null(session.GroupId);
+        Assert.Null(session.DailyPracticeAssignmentId);
         Assert.Equal(sessionId, session.Id);
         Assert.Equal(annotationId, annotation.Id);
         Assert.Equal("https://example.com/article", annotation.Uri);
@@ -57,7 +58,7 @@ public sealed class DatabaseMigrationTests
     }
 
     [Fact]
-    public void PostgreSqlMigrationAssembly_ContainsGoogleAndWorkspaceSettingsMigrations()
+    public void PostgreSqlMigrationAssembly_ContainsDailyPracticeAndWorkspaceMigrations()
     {
         var options = new DbContextOptionsBuilder<TypingNekoDbContext>()
             .UseNpgsql("Host=localhost;Database=typingneko;Username=test;Password=test", postgres =>
@@ -72,6 +73,10 @@ public sealed class DatabaseMigrationTests
         Assert.Contains("20261215171000_HypothesisConnectionCredentials", migrationIds);
         Assert.Contains("20261215172000_LearnerVocabularyTags", migrationIds);
         Assert.Contains("20261219065920_AddAnnotationContextCache", migrationIds);
+        Assert.Contains(migrationIds, x => x.EndsWith("_AddDailyPracticeAssignments", StringComparison.Ordinal));
+        Assert.NotNull(db.Model.FindEntityType(typeof(DailyPracticeAssignment)));
+        Assert.NotNull(db.Model.FindEntityType(typeof(DailyPracticeAssignmentWord)));
+        Assert.NotNull(db.Model.FindEntityType(typeof(PracticeSession))!.FindProperty(nameof(PracticeSession.DailyPracticeAssignmentId)));
         Assert.NotNull(model.FindProperty(nameof(Learner.GoogleSubject)));
         Assert.NotNull(model.FindProperty(nameof(Learner.VocabularyTagsJson)));
         Assert.NotNull(db.Model.FindEntityType(typeof(HypothesisConnection))!.FindProperty(nameof(HypothesisConnection.ProtectedApiToken)));

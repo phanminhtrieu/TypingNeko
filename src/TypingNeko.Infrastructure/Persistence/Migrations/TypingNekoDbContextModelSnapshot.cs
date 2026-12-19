@@ -17,6 +17,75 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
+            modelBuilder.Entity("TypingNeko.Domain.Entities.DailyPracticeAssignment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GroupId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("LearnerId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly>("PracticeDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("TimeZoneId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LearnerId", "GroupId", "PracticeDate")
+                        .IsUnique();
+
+                    b.ToTable("DailyPracticeAssignments");
+                });
+
+            modelBuilder.Entity("TypingNeko.Domain.Entities.DailyPracticeAssignmentWord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("AssignmentId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DisplayTextSnapshot")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Ordinal")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SourceAnnotationId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("VocabularyEntryId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AssignmentId", "Ordinal")
+                        .IsUnique();
+
+                    b.HasIndex("AssignmentId", "SourceAnnotationId")
+                        .IsUnique();
+
+                    b.ToTable("DailyPracticeAssignmentWords");
+                });
+
             modelBuilder.Entity("TypingNeko.Domain.Entities.HypothesisAnnotation", b =>
                 {
                     b.Property<string>("Id")
@@ -37,6 +106,9 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("ContextStatus")
                         .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset?>("CreatedAtUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("GroupId")
@@ -75,6 +147,8 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("LearnerId", "GroupId", "CreatedAtUtc");
 
                     b.ToTable("HypothesisAnnotations");
                 });
@@ -196,6 +270,9 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("CompletedAtUtc")
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("DailyPracticeAssignmentWordId")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("DisplayTextSnapshot")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -222,6 +299,8 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DailyPracticeAssignmentWordId");
+
                     b.ToTable("PracticeAttempts");
                 });
 
@@ -235,6 +314,9 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<DateTimeOffset?>("CompletedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid?>("DailyPracticeAssignmentId")
                         .HasColumnType("TEXT");
 
                     b.Property<long>("ElapsedMilliseconds")
@@ -260,6 +342,8 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DailyPracticeAssignmentId");
 
                     b.ToTable("PracticeSessions");
                 });
@@ -306,6 +390,34 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.ToTable("VocabularyEntries");
+                });
+
+            modelBuilder.Entity("TypingNeko.Domain.Entities.DailyPracticeAssignmentWord", b =>
+                {
+                    b.HasOne("TypingNeko.Domain.Entities.DailyPracticeAssignment", "Assignment")
+                        .WithMany("Words")
+                        .HasForeignKey("AssignmentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Assignment");
+                });
+
+            modelBuilder.Entity("TypingNeko.Domain.Entities.PracticeSession", b =>
+                {
+                    b.HasOne("TypingNeko.Domain.Entities.DailyPracticeAssignment", "DailyPracticeAssignment")
+                        .WithMany("Sessions")
+                        .HasForeignKey("DailyPracticeAssignmentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DailyPracticeAssignment");
+                });
+
+            modelBuilder.Entity("TypingNeko.Domain.Entities.DailyPracticeAssignment", b =>
+                {
+                    b.Navigation("Sessions");
+
+                    b.Navigation("Words");
                 });
 #pragma warning restore 612, 618
         }

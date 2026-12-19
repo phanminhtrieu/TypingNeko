@@ -161,7 +161,8 @@ public sealed class ComponentsTests
         Assert.Contains("Room A", cut.Markup, StringComparison.Ordinal);
         Assert.Contains("Room B", cut.Markup, StringComparison.Ordinal);
         Assert.Equal(2, cut.FindAll("article.room-card").Count);
-        Assert.Equal(2, cut.FindAll("button").Count(button => button.TextContent.Contains("Sync this room", StringComparison.Ordinal)));
+            Assert.Equal(2, cut.FindAll("button").Count(button => button.TextContent.Contains("Sync this room", StringComparison.Ordinal)));
+            Assert.Equal(2, cut.FindAll("article.room-card a").Count(link => link.TextContent.Contains("Daily practice", StringComparison.Ordinal)));
         Assert.DoesNotContain("Sync all", cut.Markup, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Sync from Hypothesis", cut.Markup, StringComparison.OrdinalIgnoreCase);
 

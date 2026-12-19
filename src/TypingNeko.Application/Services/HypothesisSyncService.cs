@@ -162,6 +162,7 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                     SelectorPrefix = quoteSelector?.Prefix,
                     SelectorSuffix = quoteSelector?.Suffix,
                     x.Updated,
+                    x.Created,
                     TagsJson = JsonSerializer.Serialize(x.Tags)
                 };
             })
@@ -205,6 +206,7 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                     SelectorPrefix = candidate.SelectorPrefix,
                     SelectorSuffix = candidate.SelectorSuffix,
                     TagsJson = candidate.TagsJson,
+                    CreatedAtUtc = candidate.Created,
                     UpdatedAtUtc = candidate.Updated ?? DateTimeOffset.UtcNow
                 });
             }
@@ -222,6 +224,8 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                 annotation.SelectorPrefix = candidate.SelectorPrefix;
                 annotation.SelectorSuffix = candidate.SelectorSuffix;
                 annotation.TagsJson = candidate.TagsJson;
+                if (annotation.CreatedAtUtc is null && candidate.Created.HasValue)
+                    annotation.CreatedAtUtc = candidate.Created;
                 annotation.UpdatedAtUtc = candidate.Updated ?? annotation.UpdatedAtUtc;
                 annotation.LastObservedAtUtc = DateTimeOffset.UtcNow;
             }

@@ -29,4 +29,7 @@ public static class TypingRules
         var accuracy = length == 0 ? 100m : Math.Round((decimal)(length - positions.Count) / length * 100m, 2);
         return new CharacterComparison(accuracy, positions.Count, positions, positions.Count == 0 && expectedCharacters.Length == typedCharacters.Length);
     }
+
+    public static CharacterComparison CompareCaseInsensitive(string expected, string typed)
+        => Compare(expected.ToLowerInvariant(), typed.ToLowerInvariant());
 }
