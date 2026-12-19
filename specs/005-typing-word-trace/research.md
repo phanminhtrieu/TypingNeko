@@ -56,6 +56,13 @@
 - **Alternatives considered**: Add a new Playwright or JS test stack (new setup/dependency burden not justified by this focused UI behavior); test only backend services (does not verify trace UI or client progression).
 - **Workspace evidence**: `tests/TypingNeko.App.Tests/TypingNeko.App.Tests.csproj`; `tests/TypingNeko.App.Tests/ComponentsTests.cs`; `README.md` documents `dotnet test TypingNeko.slnx`.
 
+## Decision 9: Scale the target to fit and compare text case-insensitively
+
+- **Decision**: Render the target in a smaller responsive monospace size, prevent wrapping and horizontal overflow, and measure or scale the target as needed so the complete word fits within the viewport. Preserve the original target spelling and capitalization for display. For keystroke progress and exact submission, compare typed text against target text using case-folded or locale-independent lowercase normalization, including retry targets.
+- **Rationale**: The requested visual is smaller than the prior oversized target and must not split a whole word such as "evidence" across lines. Matching case-insensitively accepts practical keyboard input without changing the word shown to the user.
+- **Alternatives considered**: CSS-only clamping or ellipsis (hides part of the target); allowing wrap (splits the whole word and recreates the reported issue); horizontal scrolling (unnecessary and disrupts centered practice); submitting only after forcing all typed text to exact display case (unfriendly and contrary to the requirement).
+- **Workspace evidence**: `mountCurrentWord` builds target letter spans in `src/TypingNeko.App/Components/Pages/TypingTest.razor.js`; `.single-word` controls target layout and font in `src/TypingNeko.App/wwwroot/app.css`; submission currently compares `session.typedWord !== wordObj.text` in the same JS module.
+
 ## Clarifications resolved
 
 - There is no unknown external API or persistence dependency: the trace is client-session presentation state.
@@ -66,3 +73,8 @@
 - The prompt is centered independently of the trace. Every submitted/completed row is clickable to retry during active normal practice; retry suspends/resumes the prior current word and clears that word's partial input, without rewinding other completed words.
 - A retry is a separate transient mode; the normal cursor, completion count, sequence, and prior completed statuses do not rewind. The retry uses existing persisted attempt/context flow; current WPM, elapsed time, word-count, and accuracy aggregation semantics remain unchanged.
 - The app targets .NET 10 with Blazor Interactive Server and local SQLite / configurable PostgreSQL storage, but this feature changes neither persistence nor schema.
+
+## Main target and case-matching decisions
+
+- The main target is smaller and responsively scaled to remain completely visible on one line, with no wrapping or horizontal scrolling, across desktop, tablet, and mobile widths.
+- Typed input matches the target case-insensitively for normal and retry submissions, while the original target capitalization remains displayed.

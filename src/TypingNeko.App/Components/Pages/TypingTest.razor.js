@@ -80,6 +80,7 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
         shakeTimerId: null,
         animationFrameId: null,
         keyDownHandler: null,
+        resizeHandler: null,
         traceClickHandler: null,
         traceKeyDownHandler: null,
         pointerDown: false,
@@ -110,6 +111,8 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
     traceEl?.addEventListener("pointercancel", session.tracePointerUpHandler);
     traceEl?.addEventListener("wheel", session.traceWheelHandler, { passive: false });
     activeSession = session;
+    session.resizeHandler = () => fitTargetToViewport(session);
+    window.addEventListener("resize", session.resizeHandler);
 
     mountCurrentWord(session);
     updateTraceProgress(session);
@@ -132,6 +135,9 @@ export function disposePracticeSession() {
     if (activeSession.typingArea && activeSession.keyDownHandler) {
         activeSession.typingArea.removeEventListener("keydown", activeSession.keyDownHandler);
     }
+    if (activeSession.resizeHandler) {
+        window.removeEventListener("resize", activeSession.resizeHandler);
+    }
     if (activeSession.traceEl && activeSession.traceClickHandler) {
         activeSession.traceEl.removeEventListener("click", activeSession.traceClickHandler);
     }
@@ -150,6 +156,11 @@ export function disposePracticeSession() {
 
 function handleTypingKeyDown(session, event) {
     if (activeSession !== session || session.isCompleting || event.isComposing) return;
+
+    const interactiveTarget = event.target instanceof Element
+        ? event.target.closest("a, button, input, textarea, select, [role='link']")
+        : null;
+    if (interactiveTarget) return;
 
     if (event.key === "Tab") {
         event.preventDefault();
@@ -209,7 +220,7 @@ function handleTypingKeyDown(session, event) {
     if (event.key === " ") {
         event.preventDefault();
         if (currentWord.includes(" ") && session.typedWord.length < currentWord.length) {
-            if (currentWord[session.typedWord.length] === " ") {
+            if (normalizeMatchChar(currentWord[session.typedWord.length]) === " ") {
                 session.correctCharacters++;
             }
             session.typedWord += " ";
@@ -231,7 +242,7 @@ function handleTypingKeyDown(session, event) {
     if (event.key.length === 1) {
         event.preventDefault();
         const pos = session.typedWord.length;
-        if (pos < currentWord.length && event.key === currentWord[pos]) {
+        if (pos < currentWord.length && normalizeMatchChar(event.key) === normalizeMatchChar(currentWord[pos])) {
             session.correctCharacters++;
         }
         session.typedWord += event.key;
@@ -302,6 +313,40 @@ function getTargetIndex(session) {
     return session.retryMode ? session.retryIndex : session.currentIndex;
 }
 
+function normalizeMatchChar(value) {
+    return typeof value === "string" ? value.toLowerCase() : "";
+}
+
+function normalizeMatchText(value) {
+    return typeof value === "string" ? value.toLowerCase() : "";
+}
+
+function fitTargetToViewport(session) {
+    const element = session.singleWordEl;
+    if (!element) return;
+
+    element.style.removeProperty("font-size");
+    const availableWidth = Math.max(160, Math.min(element.clientWidth, window.innerWidth * 0.92));
+    let low = 16;
+    let high = Math.max(low, Math.min(64, parseFloat(getComputedStyle(element).fontSize) || 64));
+
+    element.style.fontSize = `${high}px`;
+    if (element.scrollWidth <= availableWidth) {
+        return;
+    }
+
+    while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        element.style.fontSize = `${mid}px`;
+        if (element.scrollWidth <= availableWidth) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    element.style.fontSize = `${low}px`;
+}
+
 function mountCurrentWord(session) {
     const targetIndex = getTargetIndex(session);
     const word = session.words[targetIndex].text;
@@ -331,6 +376,7 @@ function mountCurrentWord(session) {
         session.letterEls.push(span);
     }
     singleWordEl.appendChild(fragment);
+    requestAnimationFrame(() => fitTargetToViewport(session));
 
     if (session.modeLabelEl) {
         session.modeLabelEl.textContent = `${session.completedCount} / ${session.words.length}`;
@@ -346,7 +392,7 @@ function mountCurrentWord(session) {
 function submitCurrentWord(session) {
     const targetIndex = getTargetIndex(session);
     const wordObj = session.words[targetIndex];
-    if (session.typedWord !== wordObj.text) {
+    if (normalizeMatchText(session.typedWord) !== normalizeMatchText(wordObj.text)) {
         triggerShake(session);
         return;
     }
@@ -562,15 +608,18 @@ function renderFallbackResult(session, result) {
         session.hintEl.replaceChildren();
 
         for (const context of contexts) {
-            const card = context.sourceUri
+            const sourceUri = context.sourceUri
+                || (context.annotationId ? `https://hypothes.is/a/${encodeURIComponent(context.annotationId)}` : null);
+            const card = sourceUri
                 ? document.createElement("a")
                 : document.createElement("article");
 
             card.className = "fallback-card";
-            if (context.sourceUri) {
-                card.href = context.sourceUri;
+            if (sourceUri) {
+                card.href = sourceUri;
                 card.target = "_blank";
                 card.rel = "noopener noreferrer";
+                card.title = "Open source context in a new tab";
                 card.setAttribute("aria-label", "Open source context in a new tab");
             }
 
@@ -628,7 +677,7 @@ function renderTypedState(session, animateIndex) {
     const typed = session.typedWord;
     const typedLen = typed.length;
 
-    session.singleWordEl.classList.toggle("complete", typed === word);
+    session.singleWordEl.classList.toggle("complete", normalizeMatchText(typed) === normalizeMatchText(word));
 
     for (let i = 0; i < word.length; i++) {
         const el = session.letterEls[i];
@@ -639,7 +688,7 @@ function renderTypedState(session, animateIndex) {
         }
 
         const state = i < typedLen
-            ? (typed[i] === expectedChar ? "correct" : "wrong")
+            ? (normalizeMatchChar(typed[i]) === normalizeMatchChar(expectedChar) ? "correct" : "wrong")
             : (i === typedLen ? "next" : "pending");
 
         if (i === animateIndex) {
@@ -751,6 +800,7 @@ function smoothScrollTraceToRow(traceEl, targetRow) {
 
 function handleTracePointerDown(session, event) {
     if (activeSession !== session || event.button !== 0) return;
+    if (event.target instanceof Element && event.target.closest("a, button, input, textarea, select, [role='link']")) return;
 
     session.traceDragActive = true;
     session.traceDragMoved = false;

@@ -44,18 +44,14 @@ Every implementation task is explicitly scoped to existing feature files. Setup 
 - [x] T010 [US1] Connect trace retry activation to existing `RecordAttemptFromClientAsync` and `ResolveContextFromClientAsync` calls in `src/TypingNeko.App/Components/Pages/TypingTest.razor.js` and `src/TypingNeko.App/Components/Pages/TypingTest.razor`, ensuring stale context results cannot replace retry/resume state and retries use the existing attempt persistence path.
 - [x] T011 [US1] Implement Tab-to-trace and Escape-to-restart behavior in `src/TypingNeko.App/Components/Pages/TypingTest.razor.js`, without trapping Tab at the trace and without restarting when Tab is pressed from the active typing surface or result view.
 - [x] T012 [US1] Implement bounded, independently scrollable trace overflow and hidden cross-browser scrollbar behavior in `src/TypingNeko.App/wwwroot/app.css`, keeping the scrollbar operable by pointer, touch, arrow keys, Page Up/Down, Home, and End.
-- [x] T013 [US1] Keep the typing target horizontally centered independently of the trace and add the desktop/narrow responsive layouts, visible focus indicators, non-color status styling, and reduced-motion behavior in `src/TypingNeko.App/wwwroot/app.css`.
+- [x] T013 [US1] Keep the typing target horizontally centered independently of the trace, use a smaller responsive target size that remains on one line, and add desktop/narrow responsive layouts, visible focus indicators, non-color status styling, and reduced-motion behavior in `src/TypingNeko.App/wwwroot/app.css`.
 - [x] T014 [US1] Implement progress-triggered smooth trace scrolling and reduced-motion fallback in `src/TypingNeko.App/Components/Pages/TypingTest.razor.js`, revealing the current or recently submitted row without stealing focus during user review.
-
-**Checkpoint**: User Story 1 is independently functional: all submitted/completed rows retry, normal progress resumes correctly, and trace accessibility/layout behavior is complete.
-
-## Phase 4: Polish & Cross-Cutting Concerns
-
-**Purpose**: Validate behavior and complete regression coverage across the touched feature surface.
-
-- [ ] T015 Run browser validation for initial, incorrect, context-pause, retry, resume, completion, restart, Tab/Escape, 25/50/100-word scrolling, prompt centering, responsive layout, hidden scrollbar, and reduced-motion scenarios in `specs/005-typing-word-trace/quickstart.md`.
-- [X] T016 Run `dotnet test TypingNeko.slnx` from the repository root and resolve regressions caused by the trace feature in `src/TypingNeko.App/`, `src/TypingNeko.Application/`, and `tests/TypingNeko.App.Tests/`.
-- [X] T017 Review `specs/005-typing-word-trace/spec.md`, `specs/005-typing-word-trace/contracts/typing-word-trace-ui.md`, and `specs/005-typing-word-trace/quickstart.md` against the implementation and confirm every submitted/completed row is retryable, upcoming rows are not interactive, and no API/schema/persistence changes were introduced.
+- [x] T015 Run browser validation for initial, incorrect, context-pause, retry, resume, completion, restart, Tab/Escape, 25/50/100-word scrolling, prompt centering, smaller no-wrap target sizing, mixed-case matching, responsive layout, hidden scrollbar, and reduced-motion scenarios in `specs/005-typing-word-trace/quickstart.md`.
+- [x] T016 Run `dotnet test TypingNeko.slnx` from the repository root and resolve regressions caused by the trace feature in `src/TypingNeko.App/`, `src/TypingNeko.Application/`, and `tests/TypingNeko.App.Tests/`.
+- [x] T017 Review `specs/005-typing-word-trace/spec.md`, `specs/005-typing-word-trace/contracts/typing-word-trace-ui.md`, and `specs/005-typing-word-trace/quickstart.md` against the implementation and confirm every submitted/completed row is retryable, upcoming rows are not interactive, and no API/schema/persistence changes were introduced.
+- [x] T018 [P] [US1] Update the main target CSS in `src/TypingNeko.App/wwwroot/app.css` to use a larger responsive font range, fit the complete word on one line, and keep the target centered without horizontal overflow across desktop and narrow widths.
+- [x] T019 [P] [US1] Update target mounting and exact submission in `src/TypingNeko.App/Components/Pages/TypingTest.razor.js` to preserve displayed capitalization while normalizing typed and target text case-insensitively for per-letter progress and final matching, including retry targets.
+- [x] T020 [US1] Validate responsive no-wrap sizing and mixed-case/mixed-lowercase matching for normal and retry targets in `specs/005-typing-word-trace/quickstart.md` across desktop, tablet, and mobile widths.
 
 ## Dependencies & Execution Order
 

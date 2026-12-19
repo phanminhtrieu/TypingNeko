@@ -20,6 +20,8 @@ Represents the visible progress projection for one active practice session.
 | `resumeIndex` | Integer or absent | The current word to resume after retrying any submitted/completed word. | Set when a retry starts; cleared when returning to the suspended word or restarting the session. |
 | `retryIndex` | Integer or absent | Index currently being retried from a submitted/completed row. | Set only for a retry of a submitted/completed row while another session word is current. |
 | `retryMode` | Boolean | Indicates that the displayed typing target is a temporary retry rather than the normal session cursor. | Does not change the normal cursor, completion count, sequence, or prior completed states. |
+| `targetText` | String | The original target text shown to the user. | Preserve source case and spelling; never split or truncate the complete word. |
+| `targetMatchText` | String | Case-normalized text used for exact comparison. | Lowercase or case-folded consistently for normal and retry targets; comparison is independent of user capitalization. |
 | `phase` | `typing`, `submitted`, `context`, `completed` | Current high-level phase used to describe progression. | A correct submission enters submitted/context while the submitted row remains current; current position changes only on continue. |
 
 ### Session Word
@@ -56,3 +58,7 @@ Represents one occurrence in the trace and retains sequence identity even where 
 - One `Typing Session Trace` contains one or more ordered `Session Word` occurrences.
 - Each `Session Word` refers to a vocabulary entry in the existing application domain, but the trace itself does not own or persist that entry.
 - The current prompt and trace rows are both projections of the same session word sequence.
+
+## Changes from previous version
+3. **Mount or resize target**: Render the original `targetText` in the smaller responsive target style; keep it on one line and scale it within the available viewport. Derive `targetMatchText` once for the current target and use it for both per-letter progress and exact submission.
+4. **Case-insensitive exact match**: Normalize both typed text and target text to the same lowercase/case-folded representation. Accept a complete match regardless of typed capitalization, while retaining the user's entered letters and target display case.

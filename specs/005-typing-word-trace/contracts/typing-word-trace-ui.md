@@ -55,6 +55,14 @@
 - Honor the operating system's reduced-motion preference by using non-smooth automatic scrolling when reduced motion is requested.
 - The trace must remain usable without horizontal page overflow on narrow screens.
 
+## Target presentation and matching
+
+- Display the active target in a smaller responsive monospace size than the prior oversized presentation.
+- The complete word remains on one line. Long words and narrow viewports use a smaller fitted size rather than wrapping or horizontal scrolling.
+- Preserve the target's original capitalization and spelling while rendering.
+- Keystroke progress and exact submission are case-insensitive: typing uppercase or lowercase letters can complete a target with matching letters.
+- This behavior applies to normal targets and temporary retry targets.
+
 ## Non-goals
 
 - Clicking any upcoming or never-submitted row to jump, reorder, or retry it.
