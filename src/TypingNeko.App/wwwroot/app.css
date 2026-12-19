@@ -428,23 +428,27 @@ a.fallback-card:focus-visible {
 
 .context-hint {
     width: min(760px, 92vw);
-    display: grid;
-    justify-items: center;
-    gap: 8px;
+    display: block;
     min-height: 28px;
     margin: -32px 0 18px;
     color: #d9a35f;
     font-family: 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
-    font-size: clamp(.78rem, 1.25vw, 1rem);
+    font-size: clamp(.45rem, 2.3vw, 1rem);
     font-weight: 700;
     letter-spacing: .02em;
     text-align: center;
+    white-space: nowrap;
 }
 
 .context-hint kbd {
     color: #d9a35f;
     font: inherit;
+    border-color: #695238;
+    line-height: 1.2;
 }
+
+.fallback-card { white-space: normal; }
+.context-continue-hint { display: block; margin-top: 8px; }
 
 .fallback-loading {
     justify-items: center;

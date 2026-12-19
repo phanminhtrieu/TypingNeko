@@ -255,9 +255,6 @@ function revealCurrentContext(session) {
             renderFallbackUnavailable(session);
             session.contextLoading = false;
             session.state = "context-visible";
-            if (session.hintEl) {
-                session.hintEl.innerHTML = "press <kbd>space</kbd> or <kbd>Enter</kbd> to continue";
-            }
         });
 }
 
@@ -316,7 +313,13 @@ function renderFallbackLoading(session) {
 
 function renderFallbackUnavailable(session) {
     if (session.hintEl) {
-        session.hintEl.textContent = "Source context unavailable — press space or Enter to continue";
+        session.hintEl.replaceChildren(
+            document.createTextNode("Source context unavailable — press "),
+            createKeycap("space"),
+            document.createTextNode(" or "),
+            createKeycap("Enter"),
+            document.createTextNode(" to continue")
+        );
     }
 
     if (session.fallbackEl) {
@@ -367,7 +370,13 @@ function renderFallbackResult(session, result) {
 
         const continueHint = document.createElement("span");
         continueHint.className = "context-continue-hint";
-        continueHint.innerHTML = "press <kbd>space</kbd> or <kbd>Enter</kbd> to continue";
+        continueHint.append(
+            document.createTextNode("press "),
+            createKeycap("space"),
+            document.createTextNode(" or "),
+            createKeycap("Enter"),
+            document.createTextNode(" to continue")
+        );
         session.hintEl.append(continueHint);
     }
 
@@ -375,6 +384,12 @@ function renderFallbackResult(session, result) {
         session.fallbackEl.hidden = true;
         session.fallbackEl.replaceChildren();
     }
+}
+
+function createKeycap(label) {
+    const keycap = document.createElement("kbd");
+    keycap.textContent = label;
+    return keycap;
 }
 
 function renderTypedState(session, animateIndex) {
