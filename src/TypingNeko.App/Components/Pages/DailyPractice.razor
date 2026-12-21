@@ -3,6 +3,7 @@
 @rendermode InteractiveServer
 @using TypingNeko.Application.Contracts
 @using TypingNeko.Domain.Entities
+@using TypingNeko.App.Services
 @inject DailyPracticeService DailyService
 @inject DailyPracticeCalendar Calendar
 @inject HypothesisSyncService SyncService
@@ -11,6 +12,7 @@
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject VocabularyTagService TagService
+@inject RoomListCacheService RoomCache
 @implements IAsyncDisposable
 
 <PageTitle>Daily Practice</PageTitle>
@@ -197,6 +199,8 @@
     private DateOnly weekStart = DailyPracticeCalendar.MondayOf(DateOnly.FromDateTime(DateTime.UtcNow));
     private int scheduleRequestId;
 
+    private sealed record DailySyncMutationResponse(SyncResult Result, int? ActiveCount);
+
     [SupplyParameterFromQuery(Name = "groupId")]
     public string? GroupId { get; set; }
     [SupplyParameterFromQuery(Name = "weekStart")]
@@ -209,9 +213,18 @@
     protected override async Task OnParametersSetAsync()
     {
         learnerId = await Workspace.GetLearnerIdAsync();
-        var token = await AccountService.GetActiveCredentialAsync(learnerId);
-        var result = await SyncService.GetRoomsAsync(learnerId, token);
-        rooms = result.Rooms;
+        var cachedRooms = RoomCache.TryGet(learnerId);
+        if (cachedRooms is not null)
+        {
+            rooms = cachedRooms;
+            selectedRoom = string.IsNullOrWhiteSpace(GroupId)
+                ? null
+                : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+            await InvokeAsync(StateHasChanged);
+        }
+
+        var cachedCounts = await Workspace.GetCachedRoomCountsAsync();
+        rooms = await RoomCache.LoadStoredAsync(learnerId, cachedCounts);
         selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
 
         var today = schedule?.Today ?? DateOnly.FromDateTime(DateTime.UtcNow);
@@ -244,24 +257,32 @@
     private async Task LoadScheduleAsync()
     {
         if (selectedRoom is null || !timeZoneLoaded) return;
+        var practiceRoom = selectedRoom;
         var requestId = ++scheduleRequestId;
         isLoading = true;
         section = null;
         scheduleMessage = null;
         try
         {
-            if (!string.Equals(metadataSyncRoom, selectedRoom.GroupId, StringComparison.Ordinal))
+            if (!string.Equals(metadataSyncRoom, practiceRoom.GroupId, StringComparison.Ordinal))
             {
-                metadataSyncRoom = selectedRoom.GroupId;
+                metadataSyncRoom = practiceRoom.GroupId;
                 var token = await AccountService.GetActiveCredentialAsync(learnerId);
                 if (!string.IsNullOrWhiteSpace(token))
                 {
                     var tags = await TagService.GetTagsAsync(learnerId);
-                    await SyncService.SyncRoomAsync(learnerId, token, selectedRoom.GroupId, vocabularyTags: tags);
+                    var syncResult = await SyncService.SyncRoomAsync(learnerId, token, practiceRoom.GroupId, vocabularyTags: tags);
+                    if (syncResult.Status is "success" or "empty")
+                    {
+                        RoomCache.Invalidate(learnerId);
+                        var refreshedGroupId = practiceRoom.GroupId;
+                        rooms = await RoomCache.RefreshStoredAsync(learnerId, await Workspace.GetCachedRoomCountsAsync());
+                        selectedRoom = roomChoices.FirstOrDefault(x => x.GroupId == refreshedGroupId);
+                    }
                 }
             }
 
-            schedule = await DailyService.GetScheduleAsync(learnerId, selectedRoom.GroupId, weekStart, selectedDate, timeZoneId, selectedTags: selectedTags);
+            schedule = await DailyService.GetScheduleAsync(learnerId, practiceRoom.GroupId, weekStart, selectedDate, timeZoneId, selectedTags: selectedTags);
             if (requestId != scheduleRequestId) return;
             selectedTags = schedule.SelectedTags?.ToArray();
             weekStart = schedule.WeekStart;
@@ -269,7 +290,7 @@
             var selectedDay = schedule.Days.Single(x => x.Date == selectedDate);
             if (!selectedDay.IsFuture && selectedDay.HasSection)
             {
-                var loadedSection = await DailyService.GetSectionAsync(learnerId, selectedRoom.GroupId, selectedDate, schedule.TimeZoneId, selectedTags: selectedTags);
+                var loadedSection = await DailyService.GetSectionAsync(learnerId, practiceRoom.GroupId, selectedDate, schedule.TimeZoneId, selectedTags: selectedTags);
                 if (requestId == scheduleRequestId) section = loadedSection;
             }
         }

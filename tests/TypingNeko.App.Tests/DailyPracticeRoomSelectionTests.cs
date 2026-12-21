@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using TypingNeko.App.Authentication;
 using TypingNeko.App.Components.Pages;
+using TypingNeko.App.Services;
 using TypingNeko.Application.Services;
 using TypingNeko.Domain.Entities;
 using TypingNeko.Infrastructure.Hypothesis;
@@ -257,6 +258,8 @@ public sealed class DailyPracticeRoomSelectionTests
         context.Services.AddScoped<HypothesisAccountService>();
         context.Services.AddScoped<VocabularyTagService>();
         context.Services.AddScoped<HypothesisSyncService>();
+        context.Services.AddMemoryCache();
+        context.Services.AddScoped<RoomListCacheService>();
         context.Services.AddSingleton(TimeProvider.System);
         context.Services.AddScoped<DailyPracticeCalendar>();
         context.Services.AddScoped<DailyPracticeService>();

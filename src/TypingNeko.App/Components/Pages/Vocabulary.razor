@@ -3,11 +3,16 @@
 @rendermode InteractiveServer
 @using TypingNeko.Application.Contracts
 @using TypingNeko.Domain.Entities
+@using Microsoft.Extensions.Caching.Memory
+@using TypingNeko.App.Services
 @inject VocabularyService VocabularyService
 @inject HypothesisSyncService SyncService
 @inject HypothesisAccountService AccountService
 @inject VocabularyTagService TagService
 @inject CurrentWorkspaceAccessor Workspace
+@inject IJSRuntime JS
+@inject IMemoryCache Cache
+@inject RoomListCacheService RoomCache
 
 <PageTitle>Vocabulary</PageTitle>
 
@@ -20,7 +25,13 @@
                 <h1>Choose a room</h1>
             </div>
         </header>
-        @if (roomChoices.Count == 0)
+        @if (isLoading && roomChoices.Count == 0)
+        {
+            <section class="empty-state" role="status">
+                <h2>Loading rooms…</h2>
+            </section>
+        }
+        else if (roomChoices.Count == 0)
         {
             <section class="empty-state">
                 <h2>No rooms available</h2>
@@ -62,7 +73,13 @@
 
         <p class="room-context-line"><a href="/">← All rooms</a><span>@selectedRoom.VocabularyCount active words in this room</span></p>
 
-        @if (items.Count == 0)
+        @if (isLoading && items.Count == 0)
+        {
+            <section class="empty-state" role="status">
+                <h2>Loading vocabulary…</h2>
+            </section>
+        }
+        else if (items.Count == 0)
         {
             <section class="empty-state">
                 <h2>No vocabulary in this room yet</h2>
@@ -98,6 +115,7 @@
     private IReadOnlyList<VocabularyDto> items = [];
     private HypothesisRoomDto? selectedRoom;
     private string? query;
+    private bool isLoading;
 
     [SupplyParameterFromQuery(Name = "groupId")]
     public string? GroupId { get; set; }
@@ -105,26 +123,111 @@
     protected override async Task OnParametersSetAsync()
     {
         LearnerId = await Workspace.GetLearnerIdAsync();
-        var token = await AccountService.GetActiveCredentialAsync(LearnerId);
-        var result = await SyncService.GetRoomsAsync(LearnerId, token);
-        rooms = result.Rooms;
-        selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
-        if (selectedRoom is not null) await LoadWordsAsync();
-        else items = [];
+
+        var cachedRooms = RoomCache.TryGet(LearnerId);
+        if (cachedRooms is not null)
+        {
+            rooms = cachedRooms;
+            isLoading = false;
+        }
+        else
+        {
+            isLoading = true;
+        }
+
+        selectedRoom = string.IsNullOrWhiteSpace(GroupId)
+            ? null
+            : rooms.FirstOrDefault(x =>
+                (x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId) && x.GroupId == GroupId);
+
+        if (selectedRoom is not null)
+        {
+            var cachedItems = TryGetCachedItems(LearnerId, selectedRoom.GroupId, query);
+            if (cachedItems is not null)
+            {
+                items = cachedItems;
+                isLoading = false;
+            }
+            else
+            {
+                await LoadWordsAsync();
+            }
+        }
+        else
+        {
+            items = [];
+        }
+
+        if (cachedRooms is not null || items.Count > 0)
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+
+        var cachedCounts = await Workspace.GetCachedRoomCountsAsync();
+        var storedRooms = await RoomCache.LoadStoredAsync(LearnerId, cachedCounts);
+        rooms = storedRooms;
+
+        selectedRoom = string.IsNullOrWhiteSpace(GroupId)
+            ? null
+            : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+
+        if (selectedRoom is not null)
+        {
+            await LoadWordsAsync();
+        }
+
+        isLoading = false;
     }
 
     private async Task LoadWordsAsync()
     {
         if (selectedRoom is null) return;
-        items = await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, query, true);
+
+        var cachedItems = TryGetCachedItems(LearnerId, selectedRoom.GroupId, query);
+        if (cachedItems is not null)
+        {
+            items = cachedItems;
+            return;
+        }
+
+        isLoading = true;
+        var loadedItems = await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, query, true);
+        items = loadedItems;
+        Cache.Set(GetItemsCacheKey(LearnerId, selectedRoom.GroupId, query), loadedItems,
+            new MemoryCacheEntryOptions { AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5) });
+        isLoading = false;
     }
+
+    private IReadOnlyList<VocabularyDto>? TryGetCachedItems(Guid learnerId, string groupId, string? search)
+    {
+        var key = GetItemsCacheKey(learnerId, groupId, search);
+        return Cache.TryGetValue(key, out IReadOnlyList<VocabularyDto>? cachedItems)
+            ? cachedItems
+            : null;
+    }
+
+    private static string GetItemsCacheKey(Guid learnerId, string groupId, string? search)
+        => $"vocabulary:items:{learnerId}:{groupId}:{search?.Trim().ToLowerInvariant() ?? string.Empty}";
 
     private async Task RemoveAsync(Guid id)
     {
         if (selectedRoom is null) return;
+
         await VocabularyService.UpdateAsync(LearnerId, selectedRoom.GroupId, id, false, null);
+
+        Cache.Remove(GetItemsCacheKey(LearnerId, selectedRoom.GroupId, query));
+        RoomCache.Invalidate(LearnerId);
         await LoadWordsAsync();
+
+        selectedRoom = selectedRoom with
+        {
+            VocabularyCount = Math.Max(0, selectedRoom.VocabularyCount - 1)
+        };
+        rooms = rooms.Select(room => room.GroupId == selectedRoom.GroupId
+            ? selectedRoom
+            : room).ToList();
     }
 
-    private static string RoomUrl(string groupId) => $"/vocabulary?groupId={System.Uri.EscapeDataString(groupId)}";
+    private static string RoomUrl(string groupId)
+        => $"/vocabulary?groupId={System.Uri.EscapeDataString(groupId)}";
 }

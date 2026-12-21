@@ -106,14 +106,37 @@ if (googleConfigured)
 
             return Task.CompletedTask;
         };
-        options.Events.OnTokenValidated = context =>
+        options.Events.OnTokenValidated = async context =>
         {
-            if (string.IsNullOrWhiteSpace(context.Principal?.FindFirst("sub")?.Value))
+            var subject = context.Principal?.FindFirst("sub")?.Value;
+            if (string.IsNullOrWhiteSpace(subject))
             {
                 context.Fail("Google did not provide a stable account subject.");
+                return;
             }
 
-            return Task.CompletedTask;
+            var workspaces = context.HttpContext.RequestServices.GetRequiredService<GoogleWorkspaceService>();
+            var counts = context.HttpContext.RequestServices.GetRequiredService<VocabularyCountService>();
+            var countOptions = context.HttpContext.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<RoomCountCookieOptions>>().Value;
+            var email = context.Principal?.FindFirst("email")?.Value;
+            var emailVerified = string.Equals(context.Principal?.FindFirst("email_verified")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+            var workspace = await workspaces.GetOrCreateAsync(subject, email, emailVerified, context.HttpContext.RequestServices.GetRequiredService<IConfiguration>()["Google:LegacyDataOwnerEmail"]);
+
+            if (context.Principal?.Identity is ClaimsIdentity identity)
+            {
+                identity.AddClaim(new Claim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString()));
+                var activeCounts = await counts.GetAllActiveCountsAsync(workspace.Id);
+                try
+                {
+                    var encoded = new RoomVocabularyCountSnapshot(countOptions.Version, activeCounts)
+                        .Encode(countOptions.MaximumProtectedCookieBytes);
+                    identity.AddClaim(new Claim(RoomVocabularyCountSnapshot.ClaimType, encoded));
+                }
+                catch (InvalidOperationException)
+                {
+                    // Oversized snapshots are intentionally omitted and resolved from authoritative storage.
+                }
+            }
         };
         options.Events.OnRemoteFailure = context =>
         {
@@ -209,11 +232,19 @@ builder.Services.AddTransient<IClaimsTransformation, GoogleWorkspaceClaimsTransf
 builder.Services.AddScoped<HypothesisSyncService>();
 builder.Services.AddScoped<VocabularyContextService>();
 builder.Services.AddScoped<VocabularyService>();
+builder.Services.AddScoped<VocabularyCountService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<DailyPracticeCalendar>();
 builder.Services.AddScoped<DailyPracticeService>();
 builder.Services.AddScoped<PracticeSessionService>();
 builder.Services.AddScoped<PracticeProgressService>();
+builder.Services.AddScoped<RoomVocabularyCountTicketRefresher>();
+builder.Services.AddScoped<TypingNeko.App.Services.RoomListCacheService>();
+
+builder.Services.Configure<RoomCountCookieOptions>(
+    builder.Configuration.GetSection(RoomCountCookieOptions.SectionName));
+
+builder.Services.AddMemoryCache();
 
 var app = builder.Build();
 
@@ -266,21 +297,32 @@ app.MapStaticAssets().AllowAnonymous();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
-app.MapGet("/auth/login", async (HttpContext httpContext, GoogleWorkspaceService workspaces, IConfiguration config, string? returnUrl) =>
+app.MapGet("/auth/login", async (HttpContext httpContext, GoogleWorkspaceService workspaces, VocabularyCountService countService, Microsoft.Extensions.Options.IOptions<RoomCountCookieOptions> countOptions, IConfiguration config, string? returnUrl) =>
 {
     if (app.Environment.IsDevelopment() && !googleConfigured)
     {
         var subject = "development-google-subject";
         var email = "local@typingneko.test";
         var workspace = await workspaces.GetOrCreateAsync(subject, email, true, config["Google:LegacyDataOwnerEmail"]);
-        var claims = new[]
+        var claims = new List<Claim>
         {
-            new Claim("sub", subject),
-            new Claim("email", email),
-            new Claim("email_verified", "true"),
-            new Claim(ClaimTypes.Name, "Local Developer"),
-            new Claim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
+            new("sub", subject),
+            new("email", email),
+            new("email_verified", "true"),
+            new(ClaimTypes.Name, "Local Developer"),
+            new(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
         };
+        var activeCounts = await countService.GetAllActiveCountsAsync(workspace.Id);
+        try
+        {
+            var encoded = new RoomVocabularyCountSnapshot(countOptions.Value.Version, activeCounts)
+                .Encode(countOptions.Value.MaximumProtectedCookieBytes);
+            claims.Add(new Claim(RoomVocabularyCountSnapshot.ClaimType, encoded));
+        }
+        catch (InvalidOperationException)
+        {
+            // Oversized snapshots are omitted and resolved authoritatively.
+        }
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
         await httpContext.SignInAsync(
             CookieAuthenticationDefaults.AuthenticationScheme,
@@ -404,31 +446,81 @@ app.MapDelete("/api/vocabulary-tags/{index:int}", async Task<IResult> (int index
 })
     .RequireAuthorization();
 
-app.MapGet("/api/hypothesis/rooms", async (ClaimsPrincipal user, HypothesisSyncService sync, HypothesisAccountService accounts) =>
+app.MapGet("/api/hypothesis/rooms", async (
+    ClaimsPrincipal user,
+    HypothesisSyncService sync,
+    HypothesisAccountService accounts,
+    Microsoft.Extensions.Options.IOptions<RoomCountCookieOptions> countOptions) =>
 {
+    var learnerId = GetWorkspaceId(user);
+    IReadOnlyDictionary<string, int>? cachedCounts = null;
+    var claim = user.FindFirst(RoomVocabularyCountSnapshot.ClaimType)?.Value;
+    if (RoomVocabularyCountSnapshot.TryDecode(claim, countOptions.Value.Version, out var snapshot) && snapshot is not null)
+        cachedCounts = snapshot.Counts;
+
     var result = await sync.GetRoomsAsync(
-        GetWorkspaceId(user),
-        await accounts.GetActiveCredentialAsync(GetWorkspaceId(user)));
+        learnerId,
+        await accounts.GetActiveCredentialAsync(learnerId),
+        cachedActiveCounts: cachedCounts);
     return Results.Ok(result);
 }).RequireAuthorization();
 
-app.MapPost("/api/hypothesis/rooms/{groupId}/sync", async (string groupId, ClaimsPrincipal user, HypothesisSyncService sync, HypothesisAccountService accounts) =>
+app.MapPost("/api/hypothesis/rooms/{groupId}/sync", async (
+    HttpContext httpContext,
+    ClaimsPrincipal user,
+    string groupId,
+    HypothesisSyncService sync,
+    HypothesisAccountService accounts,
+    VocabularyCountService counts,
+    RoomVocabularyCountTicketRefresher refresher) =>
 {
+    var learnerId = GetWorkspaceId(user);
     var result = await sync.SyncRoomAsync(
-        GetWorkspaceId(user),
-        await accounts.GetActiveCredentialAsync(GetWorkspaceId(user)),
+        learnerId,
+        await accounts.GetActiveCredentialAsync(learnerId),
         groupId);
-    return result.Status == "failed" ? Results.Json(result, statusCode: 502) : Results.Ok(result);
+
+    if (result.Status is "success" or "empty")
+    {
+        var roomCounts = await counts.GetAllActiveCountsAsync(learnerId);
+        await refresher.RefreshAsync(httpContext, user, roomCounts);
+    }
+
+    var activeCount = result.Status is "success" or "empty"
+        ? await counts.GetActiveCountAsync(learnerId, groupId)
+        : (int?)null;
+    return result.Status == "failed"
+        ? Results.Json(result, statusCode: 502)
+        : Results.Ok(new { result, activeCount });
 }).RequireAuthorization();
 
 app.MapGet("/api/vocabulary", async (ClaimsPrincipal user, string groupId, string? query, bool activeOnly, VocabularyService service) =>
     Results.Ok(await service.SearchAsync(GetWorkspaceId(user), groupId, query, activeOnly)))
     .RequireAuthorization();
 
-app.MapPatch("/api/vocabulary/{id:guid}", async (Guid id, ClaimsPrincipal user, string groupId, bool? isActive, bool? isPhraseConfirmed, VocabularyService service) =>
+app.MapPatch("/api/vocabulary/{id:guid}", async (
+    HttpContext httpContext,
+    ClaimsPrincipal user,
+    Guid id,
+    string groupId,
+    bool? isActive,
+    bool? isPhraseConfirmed,
+    VocabularyService service,
+    VocabularyCountService counts,
+    RoomVocabularyCountTicketRefresher refresher) =>
 {
-    await service.UpdateAsync(GetWorkspaceId(user), groupId, id, isActive, isPhraseConfirmed);
-    return Results.NoContent();
+    var learnerId = GetWorkspaceId(user);
+    await service.UpdateAsync(learnerId, groupId, id, isActive, isPhraseConfirmed);
+
+    var activeCount = (int?)null;
+    if (isActive is not null)
+    {
+        var roomCounts = await counts.GetAllActiveCountsAsync(learnerId);
+        await refresher.RefreshAsync(httpContext, user, roomCounts);
+        activeCount = roomCounts.TryGetValue(groupId, out var count) ? count : 0;
+    }
+
+    return Results.Ok(new { activeCount });
 }).RequireAuthorization();
 
 app.Run();

@@ -3,10 +3,13 @@
 @rendermode InteractiveServer
 @using TypingNeko.Application.Contracts
 @using TypingNeko.Domain.Entities
+@using TypingNeko.App.Services
 @inject HypothesisSyncService SyncService
 @inject HypothesisAccountService AccountService
 @inject VocabularyTagService TagService
 @inject CurrentWorkspaceAccessor Workspace
+@inject IJSRuntime JS
+@inject RoomListCacheService RoomCache
 
 <PageTitle>TypingNeko</PageTitle>
 
@@ -133,12 +136,22 @@
 
     private async Task LoadRoomsAsync()
     {
+        var cached = RoomCache.TryGet(LearnerId);
+        if (cached is not null)
+        {
+            rooms = cached;
+            roomsAvailable = true;
+            roomMessage = null;
+            await InvokeAsync(StateHasChanged);
+        }
+
         isLoading = true;
         var token = await AccountService.GetActiveCredentialAsync(LearnerId);
-        var result = await SyncService.GetRoomsAsync(LearnerId, token);
+        var result = await SyncService.GetRoomsAsync(LearnerId, token, cachedActiveCounts: await Workspace.GetCachedRoomCountsAsync());
         rooms = result.Rooms;
         roomsAvailable = result.IsAvailable;
         roomMessage = result.Message;
+        RoomCache.Set(LearnerId, result.Rooms);
         isLoading = false;
     }
 
@@ -150,9 +163,10 @@
         {
             var token = await AccountService.GetActiveCredentialAsync(LearnerId);
             var tags = await TagService.GetTagsAsync(LearnerId);
+            RoomCache.Invalidate(LearnerId);
             var result = await SyncService.SyncRoomAsync(LearnerId, token, groupId, vocabularyTags: tags);
             syncResults[groupId] = result;
-            rooms = await SyncService.GetStoredRoomsAsync(LearnerId);
+            rooms = await RoomCache.RefreshStoredAsync(LearnerId, await Workspace.GetCachedRoomCountsAsync());
             roomsAvailable = true;
             roomMessage = null;
         }
@@ -161,6 +175,8 @@
             syncingGroupIds.Remove(groupId);
         }
     }
+
+    private sealed record SyncMutationResponse(SyncResult Result, int? ActiveCount);
 
     private static string RoomUrl(string page, string groupId)
         => $"/{page}?groupId={System.Uri.EscapeDataString(groupId)}";

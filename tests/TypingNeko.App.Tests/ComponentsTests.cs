@@ -8,6 +8,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using TypingNeko.App.Authentication;
 using TypingNeko.App.Components.Pages;
+using TypingNeko.App.Services;
 using TypingNeko.Application.Contracts;
 using TypingNeko.Application.Services;
 using TypingNeko.Infrastructure.Hypothesis;
@@ -154,6 +155,8 @@ public sealed class ComponentsTests
         context.Services.AddScoped<HypothesisAccountService>();
         context.Services.AddScoped<VocabularyTagService>();
         context.Services.AddScoped<HypothesisSyncService>();
+        context.Services.AddMemoryCache();
+        context.Services.AddScoped<RoomListCacheService>();
         await new HypothesisAccountService(db, api, dataProtection).ConnectAsync(learnerId, "test-token");
 
         var cut = context.Render<Home>();

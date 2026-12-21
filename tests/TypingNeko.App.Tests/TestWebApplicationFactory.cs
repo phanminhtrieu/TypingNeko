@@ -111,17 +111,32 @@ internal sealed class CookieIssuerStartupFilter : IStartupFilter
             }
 
             var workspaces = context.RequestServices.GetRequiredService<GoogleWorkspaceService>();
+            var countService = context.RequestServices.GetRequiredService<VocabularyCountService>();
+            var countOptions = context.RequestServices.GetRequiredService<IOptions<RoomCountCookieOptions>>().Value;
             var subject = context.Request.Query["subject"].FirstOrDefault() ?? "cookie-test-subject";
             var email = $"{subject}@typingneko.test";
             var workspace = await workspaces.GetOrCreateAsync(subject, email, true, null);
-            var claims = new[]
+            var claims = new List<Claim>
             {
-                new Claim("sub", subject),
-                new Claim("email", email),
-                new Claim("email_verified", "true"),
-                new Claim(ClaimTypes.Name, subject),
-                new Claim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
+                new("sub", subject),
+                new("email", email),
+                new("email_verified", "true"),
+                new(ClaimTypes.Name, subject),
+                new(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
             };
+            var activeCounts = await countService.GetAllActiveCountsAsync(workspace.Id);
+            try
+            {
+                claims.Add(new Claim(
+                    RoomVocabularyCountSnapshot.ClaimType,
+                    new RoomVocabularyCountSnapshot(countOptions.Version, activeCounts)
+                        .Encode(countOptions.MaximumProtectedCookieBytes)));
+            }
+            catch (InvalidOperationException)
+            {
+                // Oversized snapshots are intentionally omitted.
+            }
+
             var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
             var properties = new AuthenticationProperties
             {

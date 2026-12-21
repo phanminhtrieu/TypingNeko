@@ -3,6 +3,7 @@
 @rendermode InteractiveServer
 @using TypingNeko.Application.Contracts
 @using TypingNeko.Domain.Entities
+@using TypingNeko.App.Services
 @inject VocabularyService VocabularyService
 @inject PracticeSessionService PracticeService
 @inject DailyPracticeService DailyPracticeService
@@ -13,6 +14,7 @@
 @inject IJSRuntime JS
 @inject VocabularyContextService ContextService
 @inject NavigationManager Navigation
+@inject RoomListCacheService RoomCache
 @implements IAsyncDisposable
 
 <PageTitle>Practice</PageTitle>
@@ -158,9 +160,18 @@
     protected override async Task OnParametersSetAsync()
     {
         LearnerId = await Workspace.GetLearnerIdAsync();
-        var token = await AccountService.GetActiveCredentialAsync(LearnerId);
-        var result = await SyncService.GetRoomsAsync(LearnerId, token);
-        rooms = result.Rooms;
+        var cachedRooms = RoomCache.TryGet(LearnerId);
+        if (cachedRooms is not null)
+        {
+            rooms = cachedRooms;
+            selectedRoom = string.IsNullOrWhiteSpace(GroupId)
+                ? null
+                : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+            await InvokeAsync(StateHasChanged);
+        }
+
+        var cachedCounts = await Workspace.GetCachedRoomCountsAsync();
+        rooms = await RoomCache.LoadStoredAsync(LearnerId, cachedCounts);
         selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
         dailyTimeZone = DailyTimeZone;
         dailyReturn = IsSafeDailyReturn(DailyReturn) ? DailyReturn : null;
