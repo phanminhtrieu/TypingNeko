@@ -34,6 +34,9 @@ builder.Services.Configure<HttpsRedirectionOptions>(options => options.HttpsPort
 var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
 var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
 var googleRedirectUri = builder.Configuration["Authentication:Google:RedirectUri"];
+var rememberedSignInLifetime = TimeSpan.FromDays(30);
+const string selectGoogleAccountCookieName = "TypingNeko.SelectGoogleAccount";
+const string selectGoogleAccountPropertyName = "TypingNeko.SelectGoogleAccount";
 var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) &&
                        !string.IsNullOrWhiteSpace(googleClientSecret);
 
@@ -65,7 +68,8 @@ authenticationBuilder.AddCookie(CookieAuthenticationDefaults.AuthenticationSchem
     options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
         ? CookieSecurePolicy.SameAsRequest
         : CookieSecurePolicy.Always;
-    options.SlidingExpiration = true;
+    options.ExpireTimeSpan = rememberedSignInLifetime;
+    options.SlidingExpiration = false;
     options.LoginPath = "/auth/login";
 });
 
@@ -89,6 +93,12 @@ if (googleConfigured)
         options.TokenValidationParameters.NameClaimType = "name";
         options.Events.OnRedirectToIdentityProvider = context =>
         {
+            if (context.Properties.Items.TryGetValue(selectGoogleAccountPropertyName, out var selectAccount) &&
+                string.Equals(selectAccount, "true", StringComparison.Ordinal))
+            {
+                context.ProtocolMessage.Prompt = "select_account";
+            }
+
             if (!string.IsNullOrWhiteSpace(googleRedirectUri))
             {
                 context.ProtocolMessage.RedirectUri = googleRedirectUri;
@@ -272,18 +282,52 @@ app.MapGet("/auth/login", async (HttpContext httpContext, GoogleWorkspaceService
             new Claim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
         };
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
-        await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal);
+        await httpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            principal,
+            new AuthenticationProperties
+            {
+                IsPersistent = true
+            });
         return Results.Redirect(SafeReturnUrl(returnUrl));
     }
 
-    var properties = new AuthenticationProperties { RedirectUri = SafeReturnUrl(returnUrl) };
+    var selectAccount = httpContext.Request.Cookies.ContainsKey(selectGoogleAccountCookieName);
+    if (selectAccount)
+    {
+        httpContext.Response.Cookies.Delete(selectGoogleAccountCookieName, new CookieOptions
+        {
+            Path = "/auth/login"
+        });
+    }
+
+    var properties = new AuthenticationProperties
+    {
+        RedirectUri = SafeReturnUrl(returnUrl),
+        IsPersistent = true
+    };
+    if (selectAccount)
+    {
+        properties.Items[selectGoogleAccountPropertyName] = "true";
+    }
+
     return Results.Challenge(properties, [OpenIdConnectDefaults.AuthenticationScheme]);
 }).AllowAnonymous();
 
-app.MapPost("/auth/logout", () =>
-    Results.SignOut(
-        new AuthenticationProperties { RedirectUri = "/" },
-        [CookieAuthenticationDefaults.AuthenticationScheme]));
+app.MapPost("/auth/logout", async (HttpContext httpContext) =>
+{
+    await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    httpContext.Response.Cookies.Append(selectGoogleAccountCookieName, "1", new CookieOptions
+    {
+        HttpOnly = true,
+        IsEssential = true,
+        SameSite = SameSiteMode.Lax,
+        Secure = !app.Environment.IsDevelopment() || httpContext.Request.IsHttps,
+        MaxAge = TimeSpan.FromDays(30),
+        Path = "/auth/login"
+    });
+    return Results.Redirect("/");
+});
 
 app.MapGet("/api/hypothesis/connection", async (ClaimsPrincipal user, HypothesisAccountService accounts) =>
     Results.Ok(await accounts.GetStatusAsync(GetWorkspaceId(user))))
