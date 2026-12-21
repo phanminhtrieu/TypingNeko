@@ -73,16 +73,16 @@
                     <div class="tag-settings-row">
                         @if (editingIndex == tagIndex)
                         {
-                            <input aria-label="Edit vocabulary tag" @bind="editValue" maxlength="100" />
-                            <button class="text-button" type="button" @onclick="SaveEditAsync">Save</button>
-                            <button class="text-button" type="button" @onclick="CancelEdit">Cancel</button>
+                            <input aria-label="Edit vocabulary tag" @bind="editValue" maxlength="100" disabled="@isTagBusy" />
+                            <button class="text-button" type="button" disabled="@isTagBusy" @onclick="SaveEditAsync">Save</button>
+                            <button class="text-button" type="button" disabled="@isTagBusy" @onclick="CancelEdit">Cancel</button>
                         }
                         else
                         {
                             <strong>@tags[tagIndex]</strong>
                             <div class="settings-actions">
-                                <button class="text-button" type="button" @onclick="() => BeginEdit(tagIndex)">Edit</button>
-                                <button class="text-button" type="button" @onclick="() => DeleteTagAsync(tagIndex)">Delete</button>
+                                <button class="text-button" type="button" disabled="@isTagBusy" @onclick="() => BeginEdit(tagIndex)">Edit</button>
+                                <button class="text-button" type="button" disabled="@isTagBusy" @onclick="() => DeleteTagAsync(tagIndex)">Delete</button>
                             </div>
                         }
                     </div>
@@ -91,8 +91,8 @@
         }
         <form class="settings-form tag-add-form" @onsubmit="AddTagAsync" @onsubmit:preventDefault>
             <label for="new-vocabulary-tag">Add a tag</label>
-            <input id="new-vocabulary-tag" @bind="newTag" maxlength="100" disabled="@isBusy" />
-            <button class="primary-button" type="submit" disabled="@isBusy || string.IsNullOrWhiteSpace(newTag)">Add tag</button>
+            <input id="new-vocabulary-tag" value="@newTag" @oninput="OnNewTagInput" maxlength="100" disabled="@isTagBusy" />
+            <button class="primary-button" type="submit" disabled="@isTagBusy">@(isTagBusy ? "Adding…" : "Add tag")</button>
         </form>
     </section>
 </main>
@@ -103,6 +103,7 @@
     private string apiKey = string.Empty;
     private string? message;
     private bool isBusy;
+    private bool isTagBusy;
     private bool isError;
     private IReadOnlyList<string> tags = [];
     private string newTag = string.Empty;
@@ -189,7 +190,10 @@
 
     private async Task AddTagAsync()
     {
-        await UpdateTagsAsync(() => TagService.AddAsync(learnerId, newTag));
+        if (isTagBusy || string.IsNullOrWhiteSpace(newTag)) return;
+
+        var submittedTag = newTag;
+        await UpdateTagsAsync(() => TagService.AddAsync(learnerId, submittedTag));
         if (!isError) newTag = string.Empty;
     }
 
@@ -217,8 +221,11 @@
 
     private async Task UpdateTagsAsync(Func<Task<IReadOnlyList<string>>> update)
     {
+        if (isTagBusy) return;
+
         message = null;
         isError = false;
+        isTagBusy = true;
         try
         {
             tags = await update();
@@ -229,10 +236,19 @@
             message = ex.Message;
             isError = true;
         }
+        finally
+        {
+            isTagBusy = false;
+        }
     }
 
     private void OnApiKeyInput(ChangeEventArgs args)
     {
         apiKey = args.Value?.ToString() ?? string.Empty;
+    }
+
+    private void OnNewTagInput(ChangeEventArgs args)
+    {
+        newTag = args.Value?.ToString() ?? string.Empty;
     }
 }

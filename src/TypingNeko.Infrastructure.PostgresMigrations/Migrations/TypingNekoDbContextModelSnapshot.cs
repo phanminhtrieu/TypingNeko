@@ -42,6 +42,19 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                     b.Property<DateOnly>("PracticeDate")
                         .HasColumnType("date");
 
+                    b.Property<string>("SelectedTagsJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("[]");
+
+                    b.Property<string>("TagSelectionKey")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasDefaultValue("legacy");
+
                     b.Property<string>("TimeZoneId")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -49,7 +62,7 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("LearnerId", "GroupId", "PracticeDate")
+                    b.HasIndex("LearnerId", "GroupId", "PracticeDate", "TagSelectionKey")
                         .IsUnique();
 
                     b.ToTable("DailyPracticeAssignments");

@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text;
 using TypingNeko.Application.Contracts;
 using TypingNeko.Domain.Entities;
 using TypingNeko.Domain.Enums;
@@ -11,6 +13,8 @@ namespace TypingNeko.Application.Services;
 public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCalendar calendar)
 {
 	private const int DailyWordLimit = 25;
+	private const string LegacyTagSelectionKey = "legacy";
+	private sealed record TagSelection(string Key, IReadOnlyList<string> Tags, HashSet<string> EligibleTags, bool IsAllConfigured);
 
 	public async Task<DailyPracticeScheduleDto> GetScheduleAsync(
 		Guid learnerId,
@@ -18,9 +22,11 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		DateOnly weekStart,
 		DateOnly selectedDate,
 		string? timeZoneId,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		IReadOnlyCollection<string>? selectedTags = null)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
+		var tagSelection = await ResolveTagSelectionAsync(learnerId, selectedTags, cancellationToken);
 		var monday = DailyPracticeCalendar.MondayOf(weekStart);
 		var dates = DailyPracticeCalendar.GetWeek(monday);
 		if (!dates.Contains(selectedDate)) selectedDate = dates[0];
@@ -30,14 +36,18 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 			.AsNoTracking()
 			.Include(x => x.Words)
 			.Include(x => x.Sessions)
-			.Where(x => x.LearnerId == learnerId && x.GroupId == groupId && x.PracticeDate >= monday && x.PracticeDate <= monday.AddDays(6))
+			.Where(x => x.LearnerId == learnerId && x.GroupId == groupId && x.PracticeDate >= monday && x.PracticeDate <= monday.AddDays(6)
+				&& (x.TagSelectionKey == tagSelection.Key || (tagSelection.IsAllConfigured && x.TagSelectionKey == LegacyTagSelectionKey)))
 			.ToListAsync(cancellationToken);
 
 		var days = new List<DailyPracticeDayDto>();
 		foreach (var date in dates)
 		{
-			var assignment = assignments.SingleOrDefault(x => x.PracticeDate == date);
-			var wordCount = assignment?.Words.Count ?? await CountExactAnnotationsAsync(learnerId, groupId, date, resolvedZoneId, cancellationToken);
+			var assignment = assignments.FirstOrDefault(x => x.PracticeDate == date && x.TagSelectionKey == tagSelection.Key)
+				?? (tagSelection.IsAllConfigured ? assignments.FirstOrDefault(x => x.PracticeDate == date && x.TagSelectionKey == LegacyTagSelectionKey) : null);
+			var wordCount = assignment is not null && assignment.Sessions.Any()
+				? assignment.Words.Count
+				: await CountExactAnnotationsAsync(learnerId, groupId, date, resolvedZoneId, tagSelection.EligibleTags, tagSelection.IsAllConfigured, cancellationToken);
 			days.Add(new DailyPracticeDayDto(
 				date,
 				date == today,
@@ -48,7 +58,7 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 				assignment?.Id));
 		}
 
-		return new DailyPracticeScheduleDto(groupId, monday, today, selectedDate, resolvedZoneId, days);
+		return new DailyPracticeScheduleDto(groupId, monday, today, selectedDate, resolvedZoneId, days, tagSelection.Key, tagSelection.Tags);
 	}
 
 	public async Task<DailyPracticeSectionDto?> GetSectionAsync(
@@ -56,12 +66,14 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		string groupId,
 		DateOnly practiceDate,
 		string? timeZoneId,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		IReadOnlyCollection<string>? selectedTags = null)
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace(groupId);
 		calendar.EnsureNotFuture(practiceDate, timeZoneId);
-		var assignment = await GetOrCreateAssignmentAsync(learnerId, groupId, practiceDate, timeZoneId, cancellationToken);
-		return assignment is null ? null : ToSection(assignment);
+		var tagSelection = await ResolveTagSelectionAsync(learnerId, selectedTags, cancellationToken);
+		var assignment = await GetOrCreateAssignmentAsync(learnerId, groupId, practiceDate, timeZoneId, tagSelection, cancellationToken);
+		return assignment is null ? null : ToSection(assignment, tagSelection.Tags);
 	}
 
 	public async Task<DailyPracticeStartDto?> StartAsync(
@@ -69,18 +81,21 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		string groupId,
 		DateOnly practiceDate,
 		string? timeZoneId,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		IReadOnlyCollection<string>? selectedTags = null)
 	{
 		calendar.EnsureNotFuture(practiceDate, timeZoneId);
-		var assignment = await GetOrCreateAssignmentAsync(learnerId, groupId, practiceDate, timeZoneId, cancellationToken);
-		return assignment is null ? null : await StartAssignmentAsync(learnerId, assignment.Id, timeZoneId, cancellationToken);
+		var tagSelection = await ResolveTagSelectionAsync(learnerId, selectedTags, cancellationToken);
+		var assignment = await GetOrCreateAssignmentAsync(learnerId, groupId, practiceDate, timeZoneId, tagSelection, cancellationToken);
+		return assignment is null ? null : await StartAssignmentAsync(learnerId, assignment.Id, timeZoneId, cancellationToken, tagSelection.Tags);
 	}
 
 	public async Task<DailyPracticeStartDto> StartAssignmentAsync(
 		Guid learnerId,
 		Guid assignmentId,
 		string? timeZoneId,
-		CancellationToken cancellationToken = default)
+		CancellationToken cancellationToken = default,
+		IReadOnlyCollection<string>? selectedTags = null)
 	{
 		var assignment = await db.DailyPracticeAssignments
 			.AsNoTracking()
@@ -88,6 +103,10 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 			.SingleOrDefaultAsync(x => x.Id == assignmentId && x.LearnerId == learnerId, cancellationToken)
 			?? throw new InvalidOperationException("Daily practice section was not found.");
 		calendar.EnsureNotFuture(assignment.PracticeDate, timeZoneId);
+
+		var tagSelection = assignment.TagSelectionKey == LegacyTagSelectionKey
+			? await ResolveTagSelectionAsync(learnerId, selectedTags, cancellationToken)
+			: await ResolveTagSelectionAsync(learnerId, DeserializeStoredTags(assignment.SelectedTagsJson), cancellationToken, validateSelection: false);
 		if (assignment.Words.Count == 0)
 			throw new InvalidOperationException("This date does not have a practice section.");
 
@@ -102,7 +121,7 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		db.PracticeSessions.Add(session);
 		await db.SaveChangesAsync(cancellationToken);
 
-		return new DailyPracticeStartDto(session.Id, assignment.Id, assignment.GroupId, ToVocabulary(assignment), session.Status == SessionStatus.Active);
+		return new DailyPracticeStartDto(session.Id, assignment.Id, assignment.GroupId, ToVocabulary(assignment), true, assignment.TagSelectionKey, tagSelection.Tags);
 	}
 
 	public async Task<DailyPracticeStartDto> LoadSessionAsync(
@@ -123,7 +142,10 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		if (assignment.Words.Count == 0)
 			throw new InvalidOperationException("This daily practice section is empty.");
 
-		return new DailyPracticeStartDto(session.Id, assignment.Id, assignment.GroupId, ToVocabulary(assignment));
+		var selectedTags = assignment.TagSelectionKey == LegacyTagSelectionKey
+			? (IReadOnlyList<string>)[]
+			: DeserializeStoredTags(assignment.SelectedTagsJson);
+		return new DailyPracticeStartDto(session.Id, assignment.Id, assignment.GroupId, ToVocabulary(assignment), true, assignment.TagSelectionKey, selectedTags);
 	}
 
 	private async Task<DailyPracticeAssignment?> GetOrCreateAssignmentAsync(
@@ -131,18 +153,86 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		string groupId,
 		DateOnly practiceDate,
 		string? timeZoneId,
+		TagSelection tagSelection,
 		CancellationToken cancellationToken)
 	{
 		var existing = await db.DailyPracticeAssignments
 			.AsNoTracking()
 			.Include(x => x.Words)
 			.Include(x => x.Sessions)
-			.SingleOrDefaultAsync(x => x.LearnerId == learnerId && x.GroupId == groupId && x.PracticeDate == practiceDate, cancellationToken);
-		if (existing is not null) return existing;
+			.SingleOrDefaultAsync(x => x.LearnerId == learnerId && x.GroupId == groupId && x.PracticeDate == practiceDate && x.TagSelectionKey == tagSelection.Key, cancellationToken);
+		if (existing is null && tagSelection.IsAllConfigured)
+		{
+			existing = await db.DailyPracticeAssignments
+				.AsNoTracking()
+				.Include(x => x.Words)
+				.Include(x => x.Sessions)
+				.SingleOrDefaultAsync(x => x.LearnerId == learnerId && x.GroupId == groupId && x.PracticeDate == practiceDate && x.TagSelectionKey == LegacyTagSelectionKey, cancellationToken);
+		}
+		if (existing is not null)
+		{
+			var reconciledRange = calendar.GetUtcDateRange(practiceDate, timeZoneId);
+			var hasSourceAnnotations = await db.HypothesisAnnotations
+				.AnyAsync(x => x.LearnerId == learnerId && x.GroupId == groupId, cancellationToken);
+			if (!hasSourceAnnotations)
+			{
+				return existing;
+			}
+
+			var annotations = await db.HypothesisAnnotations
+				.AsNoTracking()
+				.Where(x => x.LearnerId == learnerId && x.GroupId == groupId)
+				.ToListAsync(cancellationToken);
+			var eligibleAnnotations = annotations
+				.Where(x => x.CreatedAtUtc.HasValue && x.CreatedAtUtc.Value >= reconciledRange.StartUtc && x.CreatedAtUtc.Value < reconciledRange.EndUtc)
+				.Where(x => !string.IsNullOrWhiteSpace(x.HighlightText) && IsTagEligible(x.TagsJson, tagSelection.EligibleTags))
+				.OrderBy(x => x.CreatedAtUtc)
+				.ThenBy(x => x.Id, StringComparer.Ordinal)
+				.ToList();
+			var eligibleIds = eligibleAnnotations.Select(x => x.Id).ToArray();
+			var existingIds = existing.Words
+				.OrderBy(x => x.Ordinal)
+				.Select(x => x.SourceAnnotationId)
+				.ToArray();
+
+			if (!existingIds.SequenceEqual(eligibleIds, StringComparer.Ordinal))
+			{
+				var tracked = await db.DailyPracticeAssignments
+					.Include(x => x.Words)
+					.SingleAsync(x => x.Id == existing.Id, cancellationToken);
+				var reconciledNormalizedIds = await db.VocabularyEntries
+					.AsNoTracking()
+					.Where(x => x.LearnerId == learnerId && x.GroupId == groupId && x.IsActive)
+					.ToDictionaryAsync(x => TypingRules.Normalize(x.DisplayText), x => x.Id, cancellationToken);
+
+				await db.DailyPracticeAssignmentWords
+					.Where(x => x.AssignmentId == tracked.Id)
+					.ExecuteDeleteAsync(cancellationToken);
+				for (var ordinal = 0; ordinal < eligibleAnnotations.Count; ordinal++)
+				{
+					var annotation = eligibleAnnotations[ordinal];
+					reconciledNormalizedIds.TryGetValue(TypingRules.Normalize(annotation.HighlightText.Trim()), out var vocabularyId);
+					db.DailyPracticeAssignmentWords.Add(new DailyPracticeAssignmentWord
+					{
+						AssignmentId = tracked.Id,
+						SourceAnnotationId = annotation.Id,
+						VocabularyEntryId = vocabularyId == Guid.Empty ? null : vocabularyId,
+						Ordinal = ordinal,
+						DisplayTextSnapshot = annotation.HighlightText.Trim()
+					});
+				}
+				await db.SaveChangesAsync(cancellationToken);
+				return await db.DailyPracticeAssignments
+					.AsNoTracking()
+					.Include(x => x.Words)
+					.Include(x => x.Sessions)
+					.SingleAsync(x => x.Id == tracked.Id, cancellationToken);
+			}
+
+			return existing;
+		}
 
 		var resolved = calendar.GetUtcDateRange(practiceDate, timeZoneId);
-		var learner = await db.Learners.AsNoTracking().SingleOrDefaultAsync(x => x.Id == learnerId, cancellationToken);
-		var eligibleTags = DeserializeTags(learner?.VocabularyTagsJson);
 		var candidates = await db.HypothesisAnnotations
 			.AsNoTracking()
 			.Where(x => x.LearnerId == learnerId && x.GroupId == groupId)
@@ -152,7 +242,7 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 			.ToList();
 
 		var eligible = candidates
-			.Where(x => !string.IsNullOrWhiteSpace(x.HighlightText) && IsTagEligible(x.TagsJson, eligibleTags))
+			.Where(x => !string.IsNullOrWhiteSpace(x.HighlightText) && IsTagEligible(x.TagsJson, tagSelection.EligibleTags))
 			.OrderBy(x => x.CreatedAtUtc)
 			.ThenBy(x => x.Id, StringComparer.Ordinal)
 			.ToList();
@@ -160,7 +250,7 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		{
 			var hasSourceAnnotations = await db.HypothesisAnnotations
 				.AnyAsync(x => x.LearnerId == learnerId && x.GroupId == groupId, cancellationToken);
-			if (hasSourceAnnotations) return null;
+			if (hasSourceAnnotations || !tagSelection.IsAllConfigured) return null;
 			var legacyEntries = await db.VocabularyEntries
 				.AsNoTracking()
 				.Where(x => x.LearnerId == learnerId && x.GroupId == groupId && x.IsActive)
@@ -188,6 +278,8 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 			GroupId = groupId,
 			PracticeDate = practiceDate,
 			TimeZoneId = resolved.TimeZoneId,
+			TagSelectionKey = tagSelection.Key,
+			SelectedTagsJson = JsonSerializer.Serialize(tagSelection.Tags),
 			CreatedAtUtc = DateTimeOffset.UtcNow
 		};
 		assignment.Words = eligible.Select((annotation, ordinal) =>
@@ -216,22 +308,29 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 				.AsNoTracking()
 				.Include(x => x.Words)
 				.Include(x => x.Sessions)
-				.SingleOrDefaultAsync(x => x.LearnerId == learnerId && x.GroupId == groupId && x.PracticeDate == practiceDate, cancellationToken);
+				.SingleOrDefaultAsync(x => x.LearnerId == learnerId && x.GroupId == groupId && x.PracticeDate == practiceDate && x.TagSelectionKey == tagSelection.Key, cancellationToken);
 			if (concurrent is null) throw;
 			return concurrent;
 		}
 	}
 
-	private async Task<int> CountExactAnnotationsAsync(Guid learnerId, string groupId, DateOnly date, string timeZoneId, CancellationToken cancellationToken)
+	private async Task<int> CountExactAnnotationsAsync(
+		Guid learnerId,
+		string groupId,
+		DateOnly date,
+		string timeZoneId,
+		IReadOnlySet<string> eligibleTags,
+		bool allowLegacyFallback,
+		CancellationToken cancellationToken)
 	{
 		var hasSourceAnnotations = await db.HypothesisAnnotations
 			.AnyAsync(x => x.LearnerId == learnerId && x.GroupId == groupId, cancellationToken);
 		if (!hasSourceAnnotations)
-			return await db.VocabularyEntries.CountAsync(x => x.LearnerId == learnerId && x.GroupId == groupId && x.IsActive, cancellationToken);
+			return allowLegacyFallback
+				? await db.VocabularyEntries.CountAsync(x => x.LearnerId == learnerId && x.GroupId == groupId && x.IsActive, cancellationToken)
+				: 0;
 
 		var range = calendar.GetUtcDateRange(date, timeZoneId);
-		var learner = await db.Learners.AsNoTracking().SingleOrDefaultAsync(x => x.Id == learnerId, cancellationToken);
-		var eligibleTags = DeserializeTags(learner?.VocabularyTagsJson);
 		var annotations = await db.HypothesisAnnotations
 			.AsNoTracking()
 			.Where(x => x.LearnerId == learnerId && x.GroupId == groupId)
@@ -241,6 +340,51 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 			.ToList();
 		return annotations.Count(x => !string.IsNullOrWhiteSpace(x.HighlightText) && IsTagEligible(x.TagsJson, eligibleTags));
 	}
+
+	private async Task<TagSelection> ResolveTagSelectionAsync(
+		Guid learnerId,
+		IReadOnlyCollection<string>? selectedTags,
+		CancellationToken cancellationToken,
+		bool validateSelection = true)
+	{
+		var learner = await db.Learners.AsNoTracking().SingleOrDefaultAsync(x => x.Id == learnerId, cancellationToken);
+		var configured = DeserializeTags(learner?.VocabularyTagsJson);
+		var configuredNames = configured.ToDictionary(NormalizeTag, tag => tag, StringComparer.Ordinal);
+		IReadOnlyList<string> normalized;
+		if (selectedTags is null)
+		{
+			normalized = configuredNames.Values.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ThenBy(x => x, StringComparer.Ordinal).ToArray();
+		}
+		else
+		{
+			var requested = selectedTags.Select(x => x?.Trim()).ToArray();
+			if (requested.Length == 0 || requested.Any(string.IsNullOrWhiteSpace))
+				throw new InvalidOperationException("Select at least one configured tag for daily practice.");
+
+			var selected = new Dictionary<string, string>(StringComparer.Ordinal);
+			foreach (var tag in requested!)
+			{
+				var key = NormalizeTag(tag!);
+				if (!configuredNames.TryGetValue(key, out var configuredTag))
+				{
+					if (validateSelection) throw new InvalidOperationException("One or more selected tags are no longer configured.");
+					configuredTag = tag!;
+				}
+				selected.TryAdd(key, configuredTag);
+			}
+			normalized = selected.Values.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ThenBy(x => x, StringComparer.Ordinal).ToArray();
+		}
+
+		var eligible = new HashSet<string>(normalized, StringComparer.OrdinalIgnoreCase);
+		var canonical = JsonSerializer.Serialize(normalized.Select(NormalizeTag).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+		var keyHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+		return new TagSelection(keyHash, normalized, eligible, eligible.SetEquals(configured));
+	}
+
+	private static string NormalizeTag(string tag) => tag.Trim().ToUpperInvariant();
+
+	private static IReadOnlyList<string> DeserializeStoredTags(string json)
+		=> JsonSerializer.Deserialize<List<string>>(json) ?? [];
 
 	public async Task<int> CountUnknownCreationTimestampsAsync(
 		Guid learnerId,
@@ -280,9 +424,9 @@ public sealed class DailyPracticeService(TypingNekoDbContext db, DailyPracticeCa
 		}
 	}
 
-	private static DailyPracticeSectionDto ToSection(DailyPracticeAssignment assignment)
+	private static DailyPracticeSectionDto ToSection(DailyPracticeAssignment assignment, IReadOnlyList<string> selectedTags)
 		=> new(assignment.Id, assignment.PracticeDate, assignment.Words.Count,
-			assignment.Sessions.Any(x => x.Status == SessionStatus.Completed), ToVocabulary(assignment));
+			assignment.Sessions.Any(x => x.Status == SessionStatus.Completed), ToVocabulary(assignment), assignment.TagSelectionKey, selectedTags);
 
 	private static IReadOnlyList<VocabularyDto> ToVocabulary(DailyPracticeAssignment assignment)
 		=> assignment.Words.OrderBy(x => x.Ordinal)

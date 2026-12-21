@@ -74,8 +74,10 @@ public sealed class TypingNekoDbContext(DbContextOptions<TypingNekoDbContext> op
             entity.HasKey(x => x.Id);
             entity.Property(x => x.GroupId).HasMaxLength(200).IsRequired();
             entity.Property(x => x.TimeZoneId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.TagSelectionKey).HasMaxLength(64).HasDefaultValue("legacy").IsRequired();
+            entity.Property(x => x.SelectedTagsJson).HasDefaultValue("[]").IsRequired();
             entity.Property(x => x.PracticeDate).HasColumnType("date");
-            entity.HasIndex(x => new { x.LearnerId, x.GroupId, x.PracticeDate }).IsUnique();
+            entity.HasIndex(x => new { x.LearnerId, x.GroupId, x.PracticeDate, x.TagSelectionKey }).IsUnique();
             entity.HasMany(x => x.Words)
                 .WithOne(x => x.Assignment)
                 .HasForeignKey(x => x.AssignmentId)

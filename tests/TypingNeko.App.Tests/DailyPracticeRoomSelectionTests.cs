@@ -53,6 +53,8 @@ public sealed class DailyPracticeRoomSelectionTests
 
         var cut = context.Render<DailyPractice>();
         await cut.Find("a.daily-room-card").ClickAsync();
+        Assert.NotNull(cut.Find("[role='dialog']"));
+        await cut.Find("button.daily-tags-confirm").ClickAsync();
 
         var navigation = context.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
         Assert.StartsWith("/typing?groupId=room-a&dailySessionId=", new Uri(navigation.Uri).PathAndQuery, StringComparison.Ordinal);
@@ -70,6 +72,7 @@ public sealed class DailyPracticeRoomSelectionTests
 
         var cut = context.Render<DailyPractice>();
         await cut.Find("a.daily-room-card").ClickAsync();
+        await cut.Find("button.daily-tags-confirm").ClickAsync();
 
         var navigation = context.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -82,7 +85,133 @@ public sealed class DailyPracticeRoomSelectionTests
         Assert.Empty(await db.PracticeSessions.ToListAsync());
     }
 
-    private static async Task<TypingNekoDbContext> ConfigureServicesAsync(BunitContext context, string[] groupIds, bool includeSectionToday = false)
+    [Fact]
+    public async Task DailyPractice_ChoosingConfiguredTagSubsetFiltersRoomStartAndCarriesSelection()
+    {
+        using var context = new BunitContext();
+        await using var db = await ConfigureServicesAsync(context, ["room-a"], includeSectionToday: true, vocabularyTags: ["vocab", "chess"]);
+        var learnerId = await db.Learners.Select(x => x.Id).SingleAsync();
+        db.HypothesisAnnotations.Add(new HypothesisAnnotation
+        {
+            Id = "annotation-chess",
+            LearnerId = learnerId,
+            GroupId = "room-a",
+            Uri = "https://example.test/article",
+            HighlightText = "checkmate",
+            TagsJson = "[\"chess\"]",
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var cut = context.Render<DailyPractice>();
+        await cut.Find("a.daily-room-card").ClickAsync();
+        Assert.Equal(2, cut.FindAll("input[type='checkbox']").Count);
+        await cut.FindAll("input[type='checkbox']")[0].ChangeAsync(false);
+        await cut.Find("button.daily-tags-confirm").ClickAsync();
+
+        var assignment = Assert.Single(db.DailyPracticeAssignments.Include(x => x.Words));
+        Assert.Equal("[\"chess\"]", assignment.SelectedTagsJson);
+        Assert.Equal("checkmate", Assert.Single(assignment.Words).DisplayTextSnapshot);
+        Assert.Contains("tag%3Dchess", context.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().Uri, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DailyPractice_SelectAllRestoresEveryConfiguredTagAfterIndividualDeselection()
+    {
+        using var context = new BunitContext();
+        await using var db = await ConfigureServicesAsync(context, ["room-a"], includeSectionToday: true, vocabularyTags: ["vocab", "chess"]);
+        var learnerId = await db.Learners.Select(x => x.Id).SingleAsync();
+        db.HypothesisAnnotations.Add(new HypothesisAnnotation
+        {
+            Id = "annotation-chess",
+            LearnerId = learnerId,
+            GroupId = "room-a",
+            Uri = "https://example.test/article",
+            HighlightText = "checkmate",
+            TagsJson = "[\"chess\"]",
+            CreatedAtUtc = DateTimeOffset.UtcNow,
+            UpdatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var cut = context.Render<DailyPractice>();
+        await cut.Find("a.daily-room-card").ClickAsync();
+        var optionCount = cut.FindAll("input[type='checkbox']").Count;
+        for (var index = 0; index < optionCount; index++)
+            await cut.FindAll("input[type='checkbox']")[index].ChangeAsync(false);
+        await cut.Find("button.daily-tags-select-all").ClickAsync();
+
+        Assert.All(cut.FindAll("input[type='checkbox']"), option => Assert.True(option.HasAttribute("checked")));
+        await cut.Find("button.daily-tags-confirm").ClickAsync();
+
+        var assignment = Assert.Single(db.DailyPracticeAssignments.Include(x => x.Words));
+        Assert.Equal(2, assignment.Words.Count);
+        Assert.Equal(new[] { "chess", "vocab" }, System.Text.Json.JsonSerializer.Deserialize<string[]>(assignment.SelectedTagsJson)!.Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task DailyPractice_CancelReturnsToRoomsWithoutStartingPractice()
+    {
+        using var context = new BunitContext();
+        await using var db = await ConfigureServicesAsync(context, ["room-a"], includeSectionToday: true, vocabularyTags: ["vocab"]);
+
+        var cut = context.Render<DailyPractice>();
+        await cut.Find("a.daily-room-card").ClickAsync();
+        await cut.Find("button.daily-tags-cancel").ClickAsync();
+
+        Assert.Empty(cut.FindAll("[role='dialog']"));
+        Assert.Single(cut.FindAll("a.daily-room-card"));
+        Assert.Empty(await db.PracticeSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task DailyPractice_DisablesConfirmationWhenNoTagsAreSelected()
+    {
+        using var context = new BunitContext();
+        await using var db = await ConfigureServicesAsync(context, ["room-a"], vocabularyTags: ["vocab", "chess"]);
+
+        var cut = context.Render<DailyPractice>();
+        await cut.Find("a.daily-room-card").ClickAsync();
+        var optionCount = cut.FindAll("input[type='checkbox']").Count;
+        for (var index = 0; index < optionCount; index++)
+            await cut.FindAll("input[type='checkbox']")[index].ChangeAsync(false);
+
+        Assert.True(cut.Find("button.daily-tags-confirm").HasAttribute("disabled"));
+        Assert.Contains("Select at least one tag", cut.Markup, StringComparison.Ordinal);
+        Assert.Empty(await db.PracticeSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task DailyPractice_ExplicitlyEmptyConfiguredTagsBypassesChooser()
+    {
+        using var context = new BunitContext();
+        await using var db = await ConfigureServicesAsync(context, ["room-a"], includeSectionToday: true, vocabularyTags: []);
+
+        var cut = context.Render<DailyPractice>();
+        await cut.Find("a.daily-room-card").ClickAsync();
+
+        Assert.Empty(cut.FindAll("[role='dialog']"));
+        Assert.StartsWith("/typing?groupId=room-a&dailySessionId=", new Uri(context.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>().Uri).PathAndQuery, StringComparison.Ordinal);
+        Assert.Single(await db.PracticeSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task DailyPractice_EscapeCancelsTagDialogForKeyboardUsers()
+    {
+        using var context = new BunitContext();
+        await using var db = await ConfigureServicesAsync(context, ["room-a"], vocabularyTags: ["vocab"]);
+
+        var cut = context.Render<DailyPractice>();
+        await cut.Find("a.daily-room-card").ClickAsync();
+        await cut.Find("[role='dialog']").KeyDownAsync(new Microsoft.AspNetCore.Components.Web.KeyboardEventArgs { Key = "Escape" });
+
+        Assert.Empty(cut.FindAll("[role='dialog']"));
+        Assert.Single(cut.FindAll("a.daily-room-card"));
+        Assert.Empty(await db.PracticeSessions.ToListAsync());
+    }
+
+    private static async Task<TypingNekoDbContext> ConfigureServicesAsync(BunitContext context, string[] groupIds, bool includeSectionToday = false, string[]? vocabularyTags = null)
     {
         var options = new DbContextOptionsBuilder<TypingNekoDbContext>()
             .UseSqlite("Data Source=:memory:")
@@ -92,7 +221,12 @@ public sealed class DailyPracticeRoomSelectionTests
         await db.Database.EnsureCreatedAsync();
 
         var learnerId = Guid.NewGuid();
-        db.Learners.Add(new Learner { Id = learnerId, GoogleSubject = "daily-room-test" });
+        db.Learners.Add(new Learner
+        {
+            Id = learnerId,
+            GoogleSubject = "daily-room-test",
+            VocabularyTagsJson = vocabularyTags is null ? null : System.Text.Json.JsonSerializer.Serialize(vocabularyTags)
+        });
         if (includeSectionToday)
         {
             db.HypothesisAnnotations.Add(new HypothesisAnnotation

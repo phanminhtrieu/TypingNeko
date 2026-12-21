@@ -48,6 +48,39 @@
                     <p class="daily-room-start-message" role="status">@roomStartMessage</p>
                 }
         }
+        @if (tagChooserOpen)
+        {
+            <div class="daily-tag-backdrop">
+                <section class="daily-tag-dialog" role="dialog" aria-modal="true" aria-labelledby="daily-tag-title" tabindex="-1" @ref="tagDialog" @onkeydown="HandleTagDialogKeydown">
+                    <p class="eyebrow">DAILY PRACTICE</p>
+                    <h2 id="daily-tag-title">Choose your tags</h2>
+                    <p class="daily-tag-description">Pick the vocabulary you want to practice in @pendingRoomName.</p>
+                    <div class="daily-tag-select-all-row">
+                        <span class="daily-tag-selection-count" aria-live="polite">@pendingSelectedTags.Count of @availableTagOptions.Count selected</span>
+                        <button type="button" class="daily-tags-select-all" @onclick="SelectAllPendingTags">Select all</button>
+                    </div>
+                    <div class="daily-tag-options" role="group" aria-label="Vocabulary tags">
+                        @foreach (var tag in availableTagOptions)
+                        {
+                            <label class="daily-tag-option">
+                                <input type="checkbox" checked="@pendingSelectedTags.Contains(tag, StringComparer.OrdinalIgnoreCase)" @onchange="() => TogglePendingTag(tag)" />
+                                <span>@tag</span>
+                            </label>
+                        }
+                    </div>
+                    @if (pendingSelectedTags.Count == 0)
+                    {
+                        <p class="daily-tag-message" role="status">Select at least one tag to continue.</p>
+                    }
+                    <footer class="daily-tag-actions">
+                        <button type="button" class="daily-tags-cancel" @onclick="CancelTagSelection">Cancel</button>
+                        <button type="button" class="primary-button daily-tags-confirm" disabled="@(pendingSelectedTags.Count == 0 || isStarting)" @onclick="ConfirmTagSelectionAsync">
+                            @(isStarting ? "starting…" : "continue")
+                        </button>
+                    </footer>
+                </section>
+            </div>
+        }
     }
     else if (selectedRoom is null)
     {
@@ -129,7 +162,9 @@
         }
         else
         {
-            <section class="daily-empty" role="status">Your daily schedule is unavailable right now.</section>
+            <section class="daily-empty" role="status">
+                @(scheduleMessage ?? "Your daily schedule is unavailable right now.")
+            </section>
         }
     }
 </main>
@@ -148,7 +183,16 @@
     private bool isStarting;
     private string? startingGroupId;
     private string? roomStartMessage;
+    private string? scheduleMessage;
     private string? metadataSyncRoom;
+    private IReadOnlyList<string>? selectedTags;
+    private IReadOnlyList<string> availableTagOptions = [];
+    private List<string> pendingSelectedTags = [];
+    private string? pendingGroupId;
+    private string pendingRoomName = string.Empty;
+    private bool tagChooserOpen;
+    private bool shouldFocusTagDialog;
+    private ElementReference tagDialog;
     private DateOnly selectedDate = DateOnly.FromDateTime(DateTime.UtcNow);
     private DateOnly weekStart = DailyPracticeCalendar.MondayOf(DateOnly.FromDateTime(DateTime.UtcNow));
     private int scheduleRequestId;
@@ -159,6 +203,8 @@
     public string? WeekStartQuery { get; set; }
     [SupplyParameterFromQuery(Name = "date")]
     public string? SelectedDateQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "tag")]
+    public string[]? SelectedTagsQuery { get; set; }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -169,6 +215,7 @@
         selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
 
         var today = schedule?.Today ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        selectedTags = SelectedTagsQuery?.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         weekStart = DateOnly.TryParse(WeekStartQuery, out var queryWeek)
             ? DailyPracticeCalendar.MondayOf(queryWeek)
             : DailyPracticeCalendar.MondayOf(today);
@@ -180,6 +227,12 @@
     {
         if (firstRender)
         {
+
+        if (shouldFocusTagDialog)
+        {
+            shouldFocusTagDialog = false;
+            await tagDialog.FocusAsync();
+        }
             module = await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Pages/DailyPractice.razor.js");
             timeZoneId = await module.InvokeAsync<string>("getTimeZoneId");
             timeZoneLoaded = true;
@@ -194,32 +247,39 @@
         var requestId = ++scheduleRequestId;
         isLoading = true;
         section = null;
+        scheduleMessage = null;
         try
         {
             if (!string.Equals(metadataSyncRoom, selectedRoom.GroupId, StringComparison.Ordinal))
             {
                 metadataSyncRoom = selectedRoom.GroupId;
-                var unknownCount = await DailyService.CountUnknownCreationTimestampsAsync(learnerId, selectedRoom.GroupId);
-                if (unknownCount > 0)
+                var token = await AccountService.GetActiveCredentialAsync(learnerId);
+                if (!string.IsNullOrWhiteSpace(token))
                 {
-                    var token = await AccountService.GetActiveCredentialAsync(learnerId);
-                    if (!string.IsNullOrWhiteSpace(token))
-                    {
-                        var tags = await TagService.GetTagsAsync(learnerId);
-                        await SyncService.SyncRoomAsync(learnerId, token, selectedRoom.GroupId, vocabularyTags: tags);
-                    }
+                    var tags = await TagService.GetTagsAsync(learnerId);
+                    await SyncService.SyncRoomAsync(learnerId, token, selectedRoom.GroupId, vocabularyTags: tags);
                 }
             }
 
-            schedule = await DailyService.GetScheduleAsync(learnerId, selectedRoom.GroupId, weekStart, selectedDate, timeZoneId);
+            schedule = await DailyService.GetScheduleAsync(learnerId, selectedRoom.GroupId, weekStart, selectedDate, timeZoneId, selectedTags: selectedTags);
             if (requestId != scheduleRequestId) return;
+            selectedTags = schedule.SelectedTags?.ToArray();
             weekStart = schedule.WeekStart;
             selectedDate = schedule.SelectedDate;
             var selectedDay = schedule.Days.Single(x => x.Date == selectedDate);
             if (!selectedDay.IsFuture && selectedDay.HasSection)
             {
-                var loadedSection = await DailyService.GetSectionAsync(learnerId, selectedRoom.GroupId, selectedDate, schedule.TimeZoneId);
+                var loadedSection = await DailyService.GetSectionAsync(learnerId, selectedRoom.GroupId, selectedDate, schedule.TimeZoneId, selectedTags: selectedTags);
                 if (requestId == scheduleRequestId) section = loadedSection;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            if (requestId == scheduleRequestId)
+            {
+                schedule = null;
+                section = null;
+                scheduleMessage = "Your selected tags are no longer available. Return to room choices and select a room again.";
             }
         }
         finally
@@ -248,9 +308,9 @@
         isStarting = true;
         try
         {
-            var started = await DailyService.StartAsync(learnerId, selectedRoom.GroupId, selectedDate, schedule.TimeZoneId);
+            var started = await DailyService.StartAsync(learnerId, selectedRoom.GroupId, selectedDate, schedule.TimeZoneId, selectedTags: selectedTags);
             if (started is null) return;
-            var returnPath = $"/daily?groupId={Uri.EscapeDataString(selectedRoom.GroupId)}&weekStart={weekStart:yyyy-MM-dd}&date={selectedDate:yyyy-MM-dd}";
+            var returnPath = RoomScheduleUrl(selectedRoom.GroupId, selectedDate, selectedTags);
             var url = $"/typing?groupId={Uri.EscapeDataString(selectedRoom.GroupId)}&dailySessionId={started.SessionId}&dailyTimeZone={Uri.EscapeDataString(schedule.TimeZoneId)}&dailyReturn={Uri.EscapeDataString(returnPath)}";
             Navigation.NavigateTo(url);
         }
@@ -271,24 +331,25 @@
         roomStartMessage = null;
         try
         {
-            var (today, resolvedTimeZoneId) = Calendar.GetLocalToday(timeZoneId);
-            var started = await DailyService.StartAsync(learnerId, room.GroupId, today, resolvedTimeZoneId);
-            if (started is null)
+            var tags = await TagService.GetTagsAsync(learnerId);
+            if (tags.Count > 0)
             {
-                Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, today));
+                pendingGroupId = groupId;
+                pendingRoomName = room.Name;
+                availableTagOptions = tags;
+                pendingSelectedTags = [.. tags];
+                tagChooserOpen = true;
+                shouldFocusTagDialog = true;
                 return;
             }
 
-            var todayWeekStart = DailyPracticeCalendar.MondayOf(today);
-            var returnPath = $"/daily?groupId={Uri.EscapeDataString(room.GroupId)}&weekStart={todayWeekStart:yyyy-MM-dd}&date={today:yyyy-MM-dd}";
-            var url = $"/typing?groupId={Uri.EscapeDataString(room.GroupId)}&dailySessionId={started.SessionId}&dailyTimeZone={Uri.EscapeDataString(resolvedTimeZoneId)}&dailyReturn={Uri.EscapeDataString(returnPath)}";
-            Navigation.NavigateTo(url);
+            await StartRoomAsync(room, null);
         }
         catch (InvalidOperationException)
         {
             // The learner's local date may have rolled over between resolving today and starting it.
             var (currentDate, _) = Calendar.GetLocalToday(timeZoneId);
-            Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, currentDate));
+            Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, currentDate, selectedTags));
         }
         catch
         {
@@ -301,19 +362,94 @@
         }
     }
 
+    private async Task ConfirmTagSelectionAsync()
+    {
+        if (pendingGroupId is null || pendingSelectedTags.Count == 0 || isStarting) return;
+        var room = roomChoices.FirstOrDefault(x => string.Equals(x.GroupId, pendingGroupId, StringComparison.Ordinal));
+        if (room is null) return;
+
+        isStarting = true;
+        startingGroupId = room.GroupId;
+        roomStartMessage = null;
+        try
+        {
+            await StartRoomAsync(room, pendingSelectedTags.ToArray());
+            if (Navigation.Uri.Contains("/typing", StringComparison.Ordinal) || Navigation.Uri.Contains("groupId=", StringComparison.Ordinal))
+                tagChooserOpen = false;
+        }
+        catch
+        {
+            roomStartMessage = "Today's practice could not be started. Please try selecting the room again.";
+        }
+        finally
+        {
+            isStarting = false;
+            startingGroupId = null;
+        }
+    }
+
+    private async Task StartRoomAsync(HypothesisRoomDto room, IReadOnlyCollection<string>? tags)
+    {
+        var token = await AccountService.GetActiveCredentialAsync(learnerId);
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            var configuredTags = await TagService.GetTagsAsync(learnerId);
+            await SyncService.SyncRoomAsync(learnerId, token, room.GroupId, vocabularyTags: configuredTags);
+        }
+
+        var (today, resolvedTimeZoneId) = Calendar.GetLocalToday(timeZoneId);
+        var started = await DailyService.StartAsync(learnerId, room.GroupId, today, resolvedTimeZoneId, selectedTags: tags);
+        if (started is null)
+        {
+            Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, today, tags));
+            return;
+        }
+
+        var returnPath = RoomScheduleUrl(room.GroupId, today, tags);
+        var url = $"/typing?groupId={Uri.EscapeDataString(room.GroupId)}&dailySessionId={started.SessionId}&dailyTimeZone={Uri.EscapeDataString(resolvedTimeZoneId)}&dailyReturn={Uri.EscapeDataString(returnPath)}";
+        Navigation.NavigateTo(url);
+    }
+
+    private void TogglePendingTag(string tag)
+    {
+        var existing = pendingSelectedTags.FindIndex(x => string.Equals(x, tag, StringComparison.OrdinalIgnoreCase));
+        if (existing >= 0) pendingSelectedTags.RemoveAt(existing);
+        else pendingSelectedTags.Add(tag);
+    }
+
+    private void SelectAllPendingTags()
+        => pendingSelectedTags = [.. availableTagOptions];
+
+    private void CancelTagSelection()
+    {
+        tagChooserOpen = false;
+        pendingGroupId = null;
+        pendingSelectedTags.Clear();
+        shouldFocusTagDialog = false;
+    }
+
+    private void HandleTagDialogKeydown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)
+    {
+        if (string.Equals(args.Key, "Escape", StringComparison.Ordinal))
+            CancelTagSelection();
+    }
+
     private Task UpdateUrlAsync()
     {
         if (selectedRoom is null) return Task.CompletedTask;
-        var url = $"/daily?groupId={Uri.EscapeDataString(selectedRoom.GroupId)}&weekStart={weekStart:yyyy-MM-dd}&date={selectedDate:yyyy-MM-dd}";
+        var url = RoomScheduleUrl(selectedRoom.GroupId, selectedDate, selectedTags, weekStart);
         Navigation.NavigateTo(url, replace: true);
         return Task.CompletedTask;
     }
 
     private static string RoomUrl(string groupId) => $"/daily?groupId={Uri.EscapeDataString(groupId)}";
-    private static string RoomScheduleUrl(string groupId, DateOnly date)
+    private static string RoomScheduleUrl(string groupId, DateOnly date, IReadOnlyCollection<string>? tags = null, DateOnly? weekOverride = null)
     {
-        var weekStart = DailyPracticeCalendar.MondayOf(date);
-        return $"/daily?groupId={Uri.EscapeDataString(groupId)}&weekStart={weekStart:yyyy-MM-dd}&date={date:yyyy-MM-dd}";
+        var weekStart = weekOverride ?? DailyPracticeCalendar.MondayOf(date);
+        var url = $"/daily?groupId={Uri.EscapeDataString(groupId)}&weekStart={weekStart:yyyy-MM-dd}&date={date:yyyy-MM-dd}";
+        if (tags is not null)
+            url += string.Concat(tags.Select(tag => $"&tag={Uri.EscapeDataString(tag)}"));
+        return url;
     }
     private static string WeekLabel(DateOnly monday) => $"{monday:MMM d} – {monday.AddDays(6):MMM d, yyyy}";
     private static string DayLabel(DailyPracticeDayDto day)

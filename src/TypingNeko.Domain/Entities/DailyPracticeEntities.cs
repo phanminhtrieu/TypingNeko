@@ -7,6 +7,8 @@ public sealed class DailyPracticeAssignment
     public string GroupId { get; set; } = HypothesisRoom.LegacyGroupId;
     public DateOnly PracticeDate { get; set; }
     public string TimeZoneId { get; set; } = "UTC";
+    public string TagSelectionKey { get; set; } = "legacy";
+    public string SelectedTagsJson { get; set; } = "[]";
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public List<DailyPracticeAssignmentWord> Words { get; set; } = [];
     public List<PracticeSession> Sessions { get; set; } = [];
