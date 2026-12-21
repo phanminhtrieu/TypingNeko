@@ -11,14 +11,16 @@
 <PageTitle>TypingNeko</PageTitle>
 
 <main class="dashboard-shell">
-    <section class="hero-panel">
-        <p class="eyebrow">HYPOTHESIS VOCABULARY</p>
-        <h1>Choose a room. Learn its words.</h1>
-        <p>Sync each Hypothesis room separately, then practice vocabulary from that room.</p>
+    <section class="daily-start-panel" aria-label="Start daily practice">
+        <a class="daily-start-link" href="/daily" aria-label="Start daily practice">
+            <img src="@Assets["images/start-no-background.svg"]" alt="Start daily practice" />
+        </a>
+    </section>
+    <div class="dashboard-refresh">
         <button class="text-button" disabled="@isLoading" @onclick="LoadRoomsAsync">
             @(isLoading ? "Checking rooms…" : "Refresh rooms")
         </button>
-    </section>
+    </div>
 
     @if (!string.IsNullOrWhiteSpace(roomMessage))
     {

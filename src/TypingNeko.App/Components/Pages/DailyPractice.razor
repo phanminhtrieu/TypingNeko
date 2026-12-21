@@ -32,13 +32,21 @@
             <section class="daily-room-grid" aria-label="Choose a room">
                 @foreach (var room in roomChoices)
                 {
-                    <a class="daily-room-card" href="@RoomUrl(room.GroupId)">
+                    <a class="daily-room-card" href="@RoomUrl(room.GroupId)"
+                       aria-disabled="@isStarting"
+                       tabindex="@(isStarting ? -1 : 0)"
+                       @onclick="() => ChooseRoomAsync(room.GroupId)"
+                       @onclick:preventDefault="true">
                         <span class="eyebrow">DAILY PRACTICE</span>
                         <strong>@room.Name</strong>
-                        <span>@room.VocabularyCount words available <span aria-hidden="true">→</span></span>
+                        <span>@(startingGroupId == room.GroupId ? "Starting today's practice…" : $"{room.VocabularyCount} words available") <span aria-hidden="true">→</span></span>
                     </a>
                 }
             </section>
+                @if (roomStartMessage is not null)
+                {
+                    <p class="daily-room-start-message" role="status">@roomStartMessage</p>
+                }
         }
     }
     else if (selectedRoom is null)
@@ -138,6 +146,8 @@
     private bool timeZoneLoaded;
     private bool isLoading;
     private bool isStarting;
+    private string? startingGroupId;
+    private string? roomStartMessage;
     private string? metadataSyncRoom;
     private DateOnly selectedDate = DateOnly.FromDateTime(DateTime.UtcNow);
     private DateOnly weekStart = DailyPracticeCalendar.MondayOf(DateOnly.FromDateTime(DateTime.UtcNow));
@@ -250,6 +260,47 @@
         }
     }
 
+    private async Task ChooseRoomAsync(string groupId)
+    {
+        if (isStarting || !timeZoneLoaded) return;
+        var room = roomChoices.FirstOrDefault(x => string.Equals(x.GroupId, groupId, StringComparison.Ordinal));
+        if (room is null) return;
+
+        isStarting = true;
+        startingGroupId = groupId;
+        roomStartMessage = null;
+        try
+        {
+            var (today, resolvedTimeZoneId) = Calendar.GetLocalToday(timeZoneId);
+            var started = await DailyService.StartAsync(learnerId, room.GroupId, today, resolvedTimeZoneId);
+            if (started is null)
+            {
+                Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, today));
+                return;
+            }
+
+            var todayWeekStart = DailyPracticeCalendar.MondayOf(today);
+            var returnPath = $"/daily?groupId={Uri.EscapeDataString(room.GroupId)}&weekStart={todayWeekStart:yyyy-MM-dd}&date={today:yyyy-MM-dd}";
+            var url = $"/typing?groupId={Uri.EscapeDataString(room.GroupId)}&dailySessionId={started.SessionId}&dailyTimeZone={Uri.EscapeDataString(resolvedTimeZoneId)}&dailyReturn={Uri.EscapeDataString(returnPath)}";
+            Navigation.NavigateTo(url);
+        }
+        catch (InvalidOperationException)
+        {
+            // The learner's local date may have rolled over between resolving today and starting it.
+            var (currentDate, _) = Calendar.GetLocalToday(timeZoneId);
+            Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, currentDate));
+        }
+        catch
+        {
+            roomStartMessage = "Today's practice could not be started. Please try selecting the room again.";
+        }
+        finally
+        {
+            isStarting = false;
+            startingGroupId = null;
+        }
+    }
+
     private Task UpdateUrlAsync()
     {
         if (selectedRoom is null) return Task.CompletedTask;
@@ -259,6 +310,11 @@
     }
 
     private static string RoomUrl(string groupId) => $"/daily?groupId={Uri.EscapeDataString(groupId)}";
+    private static string RoomScheduleUrl(string groupId, DateOnly date)
+    {
+        var weekStart = DailyPracticeCalendar.MondayOf(date);
+        return $"/daily?groupId={Uri.EscapeDataString(groupId)}&weekStart={weekStart:yyyy-MM-dd}&date={date:yyyy-MM-dd}";
+    }
     private static string WeekLabel(DateOnly monday) => $"{monday:MMM d} – {monday.AddDays(6):MMM d, yyyy}";
     private static string DayLabel(DailyPracticeDayDto day)
         => $"{day.Date:dddd, MMMM d}{(day.IsToday ? ", today" : "")}{(day.IsFuture ? ", unavailable until this date" : day.IsCompleted ? ", completed" : day.HasSection ? ", section available" : ", no section available")}";

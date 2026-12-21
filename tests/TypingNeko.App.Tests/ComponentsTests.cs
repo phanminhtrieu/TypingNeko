@@ -158,11 +158,19 @@ public sealed class ComponentsTests
 
         var cut = context.Render<Home>();
 
+        var dailyStartLink = cut.Find("a.daily-start-link");
+        Assert.Equal("/daily", dailyStartLink.GetAttribute("href"));
+        Assert.Equal("Start daily practice", dailyStartLink.GetAttribute("aria-label"));
+        Assert.EndsWith("images/start-no-background.svg", dailyStartLink.QuerySelector("img")!.GetAttribute("src"), StringComparison.Ordinal);
+        Assert.Equal("Start daily practice", dailyStartLink.QuerySelector("img")!.GetAttribute("alt"));
+        Assert.Empty(cut.FindAll(".hero-panel"));
+        Assert.Contains(cut.FindAll("button"), button => button.TextContent.Contains("Refresh rooms", StringComparison.Ordinal));
         Assert.Contains("Room A", cut.Markup, StringComparison.Ordinal);
         Assert.Contains("Room B", cut.Markup, StringComparison.Ordinal);
         Assert.Equal(2, cut.FindAll("article.room-card").Count);
-            Assert.Equal(2, cut.FindAll("button").Count(button => button.TextContent.Contains("Sync this room", StringComparison.Ordinal)));
-            Assert.Equal(2, cut.FindAll("article.room-card a").Count(link => link.TextContent.Contains("Daily practice", StringComparison.Ordinal)));
+        Assert.Equal(2, cut.FindAll("button").Count(button => button.TextContent.Contains("Sync this room", StringComparison.Ordinal)));
+        Assert.Equal(2, cut.FindAll("article.room-card a").Count(link => link.TextContent.Contains("Daily practice", StringComparison.Ordinal)));
+        Assert.Equal(2, cut.FindAll("article.room-card a").Count(link => link.TextContent.Trim() == "Practice"));
         Assert.DoesNotContain("Sync all", cut.Markup, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Sync from Hypothesis", cut.Markup, StringComparison.OrdinalIgnoreCase);
 
