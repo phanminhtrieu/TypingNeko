@@ -74,7 +74,8 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
 
         var now = DateTimeOffset.UtcNow;
         var staleAnnotations = annotations
-            .Where(annotation => !HasValidCachedContext(annotation) || !AnnotationContextCachePolicy.IsFresh(annotation, now))
+            .Where(annotation => !AnnotationContextCachePolicy.IsFresh(annotation, now) ||
+                (annotation.ContextStatus == HypothesisContextStatus.Available && !HasValidCachedContext(annotation)))
             .ToList();
 
         if (staleAnnotations.Count > 0)
@@ -138,12 +139,7 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
 
         var contexts = annotations
             .Where(HasValidCachedContext)
-            .Select(annotation => new FallbackContextDto(
-                annotation.Id,
-                annotation.ContextSentence!,
-                annotation.ContextMatchStart!.Value,
-                annotation.ContextMatchLength!.Value,
-                SourceUriPolicy.TryValidate(annotation.Uri, out var sourceUri) ? sourceUri!.AbsoluteUri : null))
+            .Select(CreateCachedContext)
             .Concat(annotations.Select(CreateSelectorExcerpt).Where(context => context is not null).Select(context => context!))
             .GroupBy(context => NormalizeSentence(context.Sentence), StringComparer.OrdinalIgnoreCase)
             .Select(group => group.First())
@@ -152,6 +148,86 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
         return contexts.Length == 0
             ? new VocabularyContextResult("unavailable", [], "Context is not available for this word.")
             : new VocabularyContextResult("available", contexts);
+    }
+
+    public async Task<IReadOnlyList<CachedVocabularyContextDto>> LoadSavedContextsAsync(
+        Guid sessionId,
+        Guid learnerId,
+        IReadOnlyCollection<Guid> vocabularyEntryIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (vocabularyEntryIds.Count == 0) return [];
+
+        var session = await db.PracticeSessions.SingleOrDefaultAsync(
+            x => x.Id == sessionId && x.LearnerId == learnerId && x.Status == SessionStatus.Active,
+            cancellationToken);
+        if (session?.GroupId is not { Length: > 0 } groupId) return [];
+
+        var requestedIds = vocabularyEntryIds.ToHashSet();
+        var entryTexts = new Dictionary<Guid, string>();
+        var sourceAnnotationIds = new Dictionary<Guid, string>();
+        if (session.DailyPracticeAssignmentId is Guid assignmentId)
+        {
+            var words = await db.DailyPracticeAssignmentWords
+                .Where(x => x.AssignmentId == assignmentId && requestedIds.Contains(x.Id))
+                .ToListAsync(cancellationToken);
+            foreach (var word in words)
+                sourceAnnotationIds[word.Id] = word.SourceAnnotationId;
+        }
+        else
+        {
+            var entries = await db.VocabularyEntries
+                .Where(x => x.LearnerId == learnerId && x.GroupId == groupId && requestedIds.Contains(x.Id))
+                .ToListAsync(cancellationToken);
+            foreach (var entry in entries)
+                entryTexts[entry.Id] = entry.NormalizedText;
+        }
+
+        var annotations = await db.HypothesisAnnotations
+            .Where(x => x.LearnerId == learnerId && x.GroupId == groupId)
+            .ToListAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var results = new List<CachedVocabularyContextDto>();
+        foreach (var entryId in requestedIds)
+        {
+            IEnumerable<HypothesisAnnotation> matchingAnnotations;
+            if (sourceAnnotationIds.TryGetValue(entryId, out var sourceAnnotationId))
+            {
+                matchingAnnotations = annotations.Where(x => string.Equals(x.Id, sourceAnnotationId, StringComparison.Ordinal));
+            }
+            else if (entryTexts.TryGetValue(entryId, out var normalizedText))
+            {
+                matchingAnnotations = annotations.Where(x =>
+                    string.Equals(TypingRules.Normalize(x.HighlightText), normalizedText, StringComparison.Ordinal));
+            }
+            else
+            {
+                continue;
+            }
+
+            var reusableAnnotations = matchingAnnotations
+                .Where(x => (HasValidCachedContext(x) && AnnotationContextCachePolicy.IsFresh(x, now)) ||
+                    (x.ContextStatus == HypothesisContextStatus.Unavailable && AnnotationContextCachePolicy.IsFresh(x, now)))
+                .OrderBy(x => CanonicalUri(x.Uri), StringComparer.Ordinal)
+                .ThenBy(x => x.Id, StringComparer.Ordinal)
+                .ToList();
+            if (reusableAnnotations.Count == 0) continue;
+
+            var contexts = reusableAnnotations
+                .Where(HasValidCachedContext)
+                .Select(CreateCachedContext)
+                .Concat(reusableAnnotations.Select(CreateSelectorExcerpt).Where(x => x is not null).Select(x => x!))
+                .GroupBy(context => NormalizeSentence(context.Sentence), StringComparer.OrdinalIgnoreCase)
+                .Select(group => group.First())
+                .ToArray();
+            results.Add(new CachedVocabularyContextDto(
+                entryId,
+                contexts.Length == 0
+                    ? new VocabularyContextResult("unavailable", [], "Context is not available for this word.")
+                    : new VocabularyContextResult("available", contexts)));
+        }
+
+        return results;
     }
 
     private static bool HasValidCachedContext(HypothesisAnnotation annotation)
@@ -193,6 +269,13 @@ public sealed class VocabularyContextService(TypingNekoDbContext db, ISourcePage
             SourceUriPolicy.TryValidate(annotation.Uri, out var sourceUri) ? sourceUri!.AbsoluteUri : null,
             IsExcerpt: true);
     }
+
+    private static FallbackContextDto CreateCachedContext(HypothesisAnnotation annotation) => new(
+        annotation.Id,
+        annotation.ContextSentence!,
+        annotation.ContextMatchStart!.Value,
+        annotation.ContextMatchLength!.Value,
+        SourceUriPolicy.TryValidate(annotation.Uri, out var sourceUri) ? sourceUri!.AbsoluteUri : null);
 
     private static string CanonicalUri(string value)
     {

@@ -9,10 +9,21 @@ public static class AnnotationContextCachePolicy
         if (annotation.ContextFetchedAtUtc is not { } fetchedAt) return false;
         return annotation.ContextStatus switch
         {
-            HypothesisContextStatus.Available => fetchedAt > nowUtc - TimeSpan.FromDays(7),
-            HypothesisContextStatus.Unavailable => fetchedAt > nowUtc - TimeSpan.FromMinutes(15),
+            HypothesisContextStatus.Available => true,
+            HypothesisContextStatus.Unavailable => HasReusableSelectorExcerpt(annotation) ||
+                fetchedAt > nowUtc - TimeSpan.FromMinutes(15),
             _ => false
         };
+    }
+
+    public static bool HasReusableSelectorExcerpt(HypothesisAnnotation annotation)
+    {
+        var exact = annotation.HighlightText;
+        var prefixLength = annotation.SelectorPrefix?.Length ?? 0;
+        var suffixLength = annotation.SelectorSuffix?.Length ?? 0;
+        return !string.IsNullOrWhiteSpace(exact) &&
+            prefixLength + suffixLength >= 12 &&
+            prefixLength + exact.Length + suffixLength <= 2000;
     }
 
     public static bool SourceChanged(

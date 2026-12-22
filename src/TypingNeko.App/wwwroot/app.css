@@ -1038,3 +1038,8 @@ a.fallback-card:focus-visible {
 .single-word-mobile-placeholder.shake {
     animation: word-shake 420ms cubic-bezier(.36,.07,.19,.97) both;
 }
+
+.context-preload-status {
+    color: #aaa69c;
+    font-weight: 500;
+}

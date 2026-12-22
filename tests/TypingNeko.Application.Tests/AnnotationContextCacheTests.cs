@@ -6,17 +6,17 @@ namespace TypingNeko.Application.Tests;
 public sealed class AnnotationContextCacheTests
 {
     [Fact]
-    public void AvailableContextIsFreshForSevenDaysOnly()
+    public void AvailableContextRemainsFreshBeyondSevenDays()
     {
         var now = DateTimeOffset.UtcNow;
         var annotation = new HypothesisAnnotation
         {
             ContextStatus = HypothesisContextStatus.Available,
-            ContextFetchedAtUtc = now.AddDays(-6)
+            ContextFetchedAtUtc = now.AddYears(-1)
         };
 
         Assert.True(AnnotationContextCachePolicy.IsFresh(annotation, now));
-        annotation.ContextFetchedAtUtc = now.AddDays(-7);
+        annotation.ContextFetchedAtUtc = null;
         Assert.False(AnnotationContextCachePolicy.IsFresh(annotation, now));
     }
 
@@ -33,6 +33,23 @@ public sealed class AnnotationContextCacheTests
         Assert.True(AnnotationContextCachePolicy.IsFresh(annotation, now));
         annotation.ContextFetchedAtUtc = now.AddMinutes(-15);
         Assert.False(AnnotationContextCachePolicy.IsFresh(annotation, now));
+    }
+
+    [Fact]
+    public void UnavailableContextWithReusableSelectorExcerptRemainsFresh()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var annotation = new HypothesisAnnotation
+        {
+            HighlightText = "users",
+            SelectorPrefix = "Scale from Zero to Millions of ",
+            SelectorSuffix = " Introduction Scaling a system",
+            ContextStatus = HypothesisContextStatus.Unavailable,
+            ContextFetchedAtUtc = now.AddYears(-1)
+        };
+
+        Assert.True(AnnotationContextCachePolicy.HasReusableSelectorExcerpt(annotation));
+        Assert.True(AnnotationContextCachePolicy.IsFresh(annotation, now));
     }
 
     [Fact]

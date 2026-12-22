@@ -100,6 +100,7 @@ public sealed class HypothesisRoomSyncTests
             LastSuccessfulSyncUtc = lastSuccessfulSync
         });
         db.VocabularyEntries.Add(NewEntry("room-a", "resilience"));
+        db.HypothesisAnnotations.Add(NewCachedAnnotation("annotation-preserved", "room-a", "resilience"));
         await db.SaveChangesAsync();
 
         var handler = new StubHandler(request =>
@@ -120,6 +121,44 @@ public sealed class HypothesisRoomSyncTests
         var room = await db.HypothesisRooms.SingleAsync();
         Assert.Equal("Failed", room.LastSyncStatus.ToString());
         Assert.Equal(lastSuccessfulSync, room.LastSuccessfulSyncUtc);
+        var preservedContext = await db.HypothesisAnnotations.SingleAsync();
+        Assert.Equal(HypothesisContextStatus.Available, preservedContext.ContextStatus);
+        Assert.Equal("A resilience context.", preservedContext.ContextSentence);
+    }
+
+    [Fact]
+    public async Task SuccessfulSync_InvalidatesOnlyAnnotationWhoseSourceSelectorsChanged()
+    {
+        await using var db = await CreateDbAsync();
+        db.Learners.Add(new Learner { Id = LearnerId, DisplayName = "Learner" });
+        db.HypothesisAnnotations.AddRange(
+            NewCachedAnnotation("annotation-changed", "room-a", "resilience"),
+            NewCachedAnnotation("annotation-other", "room-a", "stability"));
+        await db.SaveChangesAsync();
+
+        var handler = new StubHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/profile", StringComparison.Ordinal))
+                return Json(HttpStatusCode.OK, "{\"userid\":\"acct:learner@example.org\"}");
+            if (path.EndsWith("/profile/groups", StringComparison.Ordinal))
+                return Json(HttpStatusCode.OK, "[{\"id\":\"room-a\",\"name\":\"Room A\"}]");
+            return Json(HttpStatusCode.OK, "{\"rows\":[{\"id\":\"annotation-changed\",\"uri\":\"https://example.test/article\",\"tags\":[\"vocab\"],\"target\":[{\"selector\":[{\"type\":\"TextQuoteSelector\",\"exact\":\"resilience\",\"prefix\":\"Updated prefix \"}]}]}]}");
+        });
+        var service = CreateService(db, handler);
+
+        var result = await service.SyncRoomAsync(LearnerId, "valid-token", "room-a");
+
+        Assert.Equal("success", result.Status);
+        var annotations = await db.HypothesisAnnotations.OrderBy(x => x.Id).ToListAsync();
+        var changed = annotations.Single(x => x.Id == "annotation-changed");
+        var unchanged = annotations.Single(x => x.Id == "annotation-other");
+        Assert.Equal("Updated prefix ", changed.SelectorPrefix);
+        Assert.Null(changed.ContextStatus);
+        Assert.Null(changed.ContextSentence);
+        Assert.Null(changed.ContextFetchedAtUtc);
+        Assert.Equal(HypothesisContextStatus.Available, unchanged.ContextStatus);
+        Assert.Equal("A resilience context.", unchanged.ContextSentence);
     }
 
     [Fact]
@@ -181,6 +220,22 @@ public sealed class HypothesisRoomSyncTests
         DisplayText = text,
         NormalizedText = TypingRules.Normalize(text),
         IsActive = true
+    };
+
+    private static HypothesisAnnotation NewCachedAnnotation(string id, string groupId, string text) => new()
+    {
+        Id = id,
+        LearnerId = LearnerId,
+        GroupId = groupId,
+        Uri = "https://example.test/article",
+        HighlightText = text,
+        SelectorPrefix = "Original prefix ",
+        SelectorSuffix = " original suffix",
+        ContextStatus = HypothesisContextStatus.Available,
+        ContextSentence = "A resilience context.",
+        ContextMatchStart = 2,
+        ContextMatchLength = text.Length,
+        ContextFetchedAtUtc = DateTimeOffset.UtcNow.AddDays(-1)
     };
 
     private static async Task<TypingNekoDbContext> CreateDbAsync()

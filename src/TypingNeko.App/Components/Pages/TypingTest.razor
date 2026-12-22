@@ -97,7 +97,7 @@
         </header>
 
         <div class="typing-stage">
-            <section class="single-word-test" @key="@($"area-{sessionId}")" tabindex="0" @ref="typingArea" aria-label="Typing test. Type the word, then press space to submit.">
+            <section class="single-word-test" @key="@($"area-{sessionId}")" tabindex="0" @ref="typingArea" aria-label="Typing test. Type the word, then press space to submit." aria-busy="@(contextsReady ? "false" : "true")" aria-disabled="@(contextsReady ? "false" : "true")">
                 @if (testWords.Count > 0)
                 {
                     var word = testWords[0].DisplayText;
@@ -110,6 +110,7 @@
                     </div>
                 }
                 <div class="context-hint" data-role="context-hint" aria-live="polite"></div>
+                <div class="context-preload-status" role="status" data-role="context-preload-status" hidden="@contextsReady">Loading saved context before typing…</div>
                 <div class="fallback-context" data-role="fallback-context" hidden aria-live="polite"></div>
             </section>
             <WordTrace @key="sessionId" Words="testWords" CurrentIndex="0" SessionId="@(sessionId ?? Guid.Empty)" />
@@ -146,6 +147,7 @@
     private string? dailyTimeZone;
     private string? dailyReturn;
     private bool shouldFocus;
+    private bool contextsReady = true;
     private bool disposed;
 
     [SupplyParameterFromQuery(Name = "groupId")]
@@ -187,6 +189,7 @@
             available = dailySession.Words;
             testWords = dailySession.Words;
             sessionId = dailySession.SessionId;
+            contextsReady = false;
             sessionResult = null;
             initializedSessionId = null;
             shouldFocus = available.Count > 0;
@@ -234,7 +237,7 @@
             await keyboardModule.InvokeVoidAsync("scrollTraceToMostRecent");
         }
 
-        if (available.Count > 0 && shouldFocus)
+        if (available.Count > 0 && shouldFocus && (sessionResult is not null || contextsReady))
         {
             shouldFocus = false;
             if (sessionResult is not null)
@@ -263,6 +266,7 @@
             var dailyStart = await DailyPracticeService.StartAssignmentAsync(LearnerId, assignmentId, dailyTimeZone);
             testWords = dailyStart.Words;
             sessionId = dailyStart.SessionId;
+            contextsReady = false;
             initializedSessionId = null;
             sessionResult = null;
             finalWpm = 0;
@@ -292,6 +296,7 @@
 
         testWords = nextWords;
         sessionId = result.SessionId;
+        contextsReady = false;
         initializedSessionId = null;
         sessionResult = null;
         finalWpm = 0;
@@ -339,6 +344,40 @@
             finalWpm = wpm;
             sessionResult = await PracticeService.CompleteAsync(targetSessionId, LearnerId);
             shouldFocus = true;
+        }
+        finally
+        {
+            dbLock.Release();
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task<IReadOnlyList<CachedVocabularyContextDto>> PreloadSavedContextsFromClientAsync(
+        Guid targetSessionId,
+        Guid[] entryIds)
+    {
+        await dbLock.WaitAsync();
+        try
+        {
+            if (disposed || sessionId != targetSessionId) return [];
+            return await ContextService.LoadSavedContextsAsync(targetSessionId, LearnerId, entryIds);
+        }
+        finally
+        {
+            dbLock.Release();
+        }
+    }
+
+    [JSInvokable]
+    public async Task MarkContextsReadyFromClientAsync(Guid targetSessionId)
+    {
+        await dbLock.WaitAsync();
+        try
+        {
+            if (disposed || sessionId != targetSessionId) return;
+            contextsReady = true;
         }
         finally
         {

@@ -1,3 +1,5 @@
+import { isPracticeInputEnabled, preloadReusableContexts } from "../../js/TypingContextPreload.mjs";
+
 let completionKeyHandler;
 let activeSession = null;
 
@@ -32,7 +34,7 @@ export function scrollTraceToMostRecent() {
     smoothScrollTraceToRow(traceEl, mostRecent);
 }
 
-export function startPracticeSession(dotNetReference, typingArea, sessionId, words) {
+export async function startPracticeSession(dotNetReference, typingArea, sessionId, words) {
     disposePracticeSession();
 
     if (!typingArea || !Array.isArray(words) || words.length === 0) return;
@@ -70,8 +72,10 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
         typedWord: "",
         correctCharacters: 0,
         startedAtMs: null,
-        state: "typing",
+        state: "preloading",
+        contextsReady: false,
         contextLoading: false,
+        contextCache: new Map(),
         attemptPersisted: false,
         isCompleting: false,
         persistChain: Promise.resolve(),
@@ -118,6 +122,8 @@ export function startPracticeSession(dotNetReference, typingArea, sessionId, wor
     updateTraceProgress(session);
     updateWpm(session);
 
+    await preloadSavedContexts(session);
+
     typingArea.addEventListener("pointerdown", (event) => handleTracePointerDown(session, event));
     typingArea.addEventListener("pointermove", (event) => handleTracePointerMove(session, event));
     typingArea.addEventListener("pointerup", (event) => handleTracePointerUp(session, event));
@@ -156,6 +162,11 @@ export function disposePracticeSession() {
 
 function handleTypingKeyDown(session, event) {
     if (activeSession !== session || session.isCompleting || event.isComposing) return;
+
+    if (!isPracticeInputEnabled(session)) {
+        event.preventDefault();
+        return;
+    }
 
     const interactiveTarget = event.target instanceof Element
         ? event.target.closest("a, button, input, textarea, select, [role='link']")
@@ -362,7 +373,7 @@ function mountCurrentWord(session) {
     session.extraEls = [];
     session.letterEls = [];
     session.typedWord = "";
-    session.state = "typing";
+    session.state = session.contextsReady ? "typing" : "preloading";
     session.contextLoading = false;
     session.attemptPersisted = false;
     clearFallback(session);
@@ -417,6 +428,16 @@ function submitCurrentWord(session) {
 
 function revealCurrentContext(session) {
     if (session.state !== "submitted") return;
+    const targetIndex = getTargetIndex(session);
+    const wordObj = session.words[targetIndex];
+    const cachedResult = session.contextCache.get(wordObj.id);
+    if (cachedResult) {
+        renderFallbackResult(session, cachedResult);
+        session.contextLoading = false;
+        session.state = "context-visible";
+        return;
+    }
+
     session.state = "loading";
     session.contextLoading = true;
     const requestId = ++session.contextRequestId;
@@ -426,8 +447,6 @@ function revealCurrentContext(session) {
         session.hintEl.innerHTML = "finding context… then press <kbd>space</kbd> to continue";
     }
 
-    const targetIndex = getTargetIndex(session);
-    const wordObj = session.words[targetIndex];
     void session.persistChain
         .then(() => session.dotNetReference.invokeMethodAsync(
             "ResolveContextFromClientAsync",
@@ -435,6 +454,7 @@ function revealCurrentContext(session) {
             wordObj.id))
         .then((result) => {
             if (activeSession !== session || session.contextRequestId !== requestId || session.state !== "loading") return;
+            session.contextCache.set(wordObj.id, result);
             renderFallbackResult(session, result);
             session.contextLoading = false;
             session.state = "context-visible";
@@ -445,6 +465,33 @@ function revealCurrentContext(session) {
             session.contextLoading = false;
             session.state = "context-visible";
         });
+}
+
+async function preloadSavedContexts(session) {
+    const entryIds = session.words.map(word => word.id);
+    const completed = await preloadReusableContexts({
+        load: () => session.dotNetReference.invokeMethodAsync(
+            "PreloadSavedContextsFromClientAsync",
+            session.sessionId,
+            entryIds),
+        cache: session.contextCache,
+        isCurrent: () => activeSession === session,
+        beforeReady: () => {
+            session.contextsReady = true;
+            if (session.state === "preloading") session.state = "typing";
+        },
+        markReady: () => session.dotNetReference.invokeMethodAsync(
+            "MarkContextsReadyFromClientAsync",
+            session.sessionId)
+    });
+    if (!completed) return;
+
+    if (activeSession === session && session.state === "typing" && session.hintEl) {
+        const word = session.words[getTargetIndex(session)].text;
+        session.hintEl.innerHTML = word.includes(" ")
+            ? "type the phrase, then press <kbd>space</kbd>"
+            : "type the word, then press <kbd>space</kbd>";
+    }
 }
 
 function advanceCurrentWord(session) {
