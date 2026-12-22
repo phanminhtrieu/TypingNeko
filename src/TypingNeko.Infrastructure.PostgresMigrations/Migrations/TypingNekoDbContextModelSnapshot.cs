@@ -109,6 +109,13 @@ namespace TypingNeko.Infrastructure.PostgresMigrations.Migrations
                     b.Property<string>("Id")
                         .HasColumnType("text");
 
+                    b.Property<string>("AuthorId")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("CommentText")
+                        .HasColumnType("text");
+
                     b.Property<DateTimeOffset?>("ContextFetchedAtUtc")
                         .HasColumnType("timestamp with time zone");
 

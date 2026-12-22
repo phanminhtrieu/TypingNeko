@@ -231,6 +231,7 @@ builder.Services.AddScoped<VocabularyTagService>();
 builder.Services.AddTransient<IClaimsTransformation, GoogleWorkspaceClaimsTransformation>();
 builder.Services.AddScoped<HypothesisSyncService>();
 builder.Services.AddScoped<VocabularyContextService>();
+builder.Services.AddScoped<AnnotationCommentService>();
 builder.Services.AddScoped<VocabularyService>();
 builder.Services.AddScoped<VocabularyCountService>();
 builder.Services.AddSingleton(TimeProvider.System);

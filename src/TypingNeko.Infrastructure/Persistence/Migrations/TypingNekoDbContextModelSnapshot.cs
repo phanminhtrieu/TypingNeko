@@ -104,6 +104,13 @@ namespace TypingNeko.Infrastructure.Persistence.Migrations
                     b.Property<string>("Id")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("AuthorId")
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CommentText")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTimeOffset?>("ContextFetchedAtUtc")
                         .HasColumnType("TEXT");
 

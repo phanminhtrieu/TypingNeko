@@ -13,6 +13,7 @@
 @inject CurrentWorkspaceAccessor Workspace
 @inject IJSRuntime JS
 @inject VocabularyContextService ContextService
+@inject AnnotationCommentService AnnotationComments
 @inject NavigationManager Navigation
 @inject RoomListCacheService RoomCache
 @implements IAsyncDisposable
@@ -124,7 +125,7 @@
 </main>
 
 @code {
-    private sealed record ClientPracticeWord(Guid Id, string Text);
+    private sealed record ClientPracticeWord(Guid Id, string Text, IReadOnlyList<string> Comments);
 
     private Guid LearnerId;
     private IReadOnlyList<HypothesisRoomDto> rooms = [];
@@ -221,7 +222,25 @@
             if (available.Count > 0 && sessionResult is null && sessionId is not null && initializedSessionId != sessionId)
             {
                 initializedSessionId = sessionId;
-                var clientWords = testWords.Select(w => new ClientPracticeWord(w.Id, w.DisplayText)).ToArray();
+                IReadOnlyDictionary<Guid, IReadOnlyList<string>> comments;
+                await dbLock.WaitAsync();
+                try
+                {
+                    if (disposed) return;
+                    comments = await AnnotationComments.LoadForSessionAsync(
+                        sessionId.Value,
+                        LearnerId,
+                        testWords.Select(w => w.Id).ToArray());
+                }
+                finally
+                {
+                    dbLock.Release();
+                }
+                var clientWords = testWords
+                    .Select(w => new ClientPracticeWord(w.Id, w.DisplayText, comments.TryGetValue(w.Id, out var itemComments)
+                        ? itemComments
+                        : Array.Empty<string>()))
+                    .ToArray();
                 await keyboardModule.InvokeVoidAsync("startPracticeSession", dotNetReference, typingArea, sessionId.Value, clientWords);
             }
             else if ((sessionResult is not null || available.Count == 0) && initializedSessionId is not null)

@@ -110,6 +110,7 @@ public sealed class VocabularyContextPreloadTests
         context.Services.AddScoped<HypothesisAccountService>();
         context.Services.AddScoped<VocabularyTagService>();
         context.Services.AddScoped<VocabularyContextService>();
+        context.Services.AddScoped<AnnotationCommentService>();
         context.Services.AddMemoryCache();
         context.Services.AddScoped<RoomListCacheService>();
 

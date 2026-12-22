@@ -1043,3 +1043,24 @@ a.fallback-card:focus-visible {
     color: #aaa69c;
     font-weight: 500;
 }
+
+.annotation-comment-overlay {
+    position: fixed;
+    right: clamp(12px, 3vw, 32px);
+    bottom: 100px;
+    z-index: 30;
+    width: min(360px, calc(100vw - 24px));
+    max-height: min(38vh, 280px);
+    overflow-y: auto;
+    padding: 14px 16px;
+    border: 1px solid rgba(101, 84, 192, .28);
+    border-radius: 14px;
+    background: rgba(255, 253, 248, .98);
+    box-shadow: 0 16px 40px rgba(31, 29, 25, .18);
+    text-align: left;
+    pointer-events: none;
+}
+.annotation-comment-overlay[hidden] { display: none; }
+.annotation-comment-item { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #38352f; line-height: 1.45; }
+.annotation-comment-item + .annotation-comment-item { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e8e4dc; }
+.annotation-comment-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

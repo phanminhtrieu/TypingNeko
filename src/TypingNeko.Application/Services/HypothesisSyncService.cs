@@ -163,6 +163,8 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                     x.Id,
                     Uri = x.Uri ?? string.Empty,
                     Highlight = quoteSelector?.Exact ?? x.Text,
+                    CommentText = x.Text,
+                    AuthorId = x.User,
                     SelectorPrefix = quoteSelector?.Prefix,
                     SelectorSuffix = quoteSelector?.Suffix,
                     x.Updated,
@@ -207,6 +209,8 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                     GroupId = groupId,
                     Uri = candidate.Uri,
                     HighlightText = display,
+                    CommentText = string.IsNullOrWhiteSpace(candidate.CommentText) ? null : candidate.CommentText,
+                    AuthorId = string.IsNullOrWhiteSpace(candidate.AuthorId) ? null : candidate.AuthorId.Trim(),
                     SelectorPrefix = candidate.SelectorPrefix,
                     SelectorSuffix = candidate.SelectorSuffix,
                     TagsJson = candidate.TagsJson,
@@ -225,6 +229,8 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                 annotation.GroupId = groupId;
                 annotation.Uri = candidate.Uri;
                 annotation.HighlightText = display;
+                annotation.CommentText = string.IsNullOrWhiteSpace(candidate.CommentText) ? null : candidate.CommentText;
+                annotation.AuthorId = string.IsNullOrWhiteSpace(candidate.AuthorId) ? null : candidate.AuthorId.Trim();
                 annotation.SelectorPrefix = candidate.SelectorPrefix;
                 annotation.SelectorSuffix = candidate.SelectorSuffix;
                 annotation.TagsJson = candidate.TagsJson;

@@ -81,6 +81,8 @@ export async function startPracticeSession(dotNetReference, typingArea, sessionI
         persistChain: Promise.resolve(),
         letterEls: [],
         extraEls: [],
+        commentOverlayEl: null,
+        commentLiveEl: null,
         shakeTimerId: null,
         animationFrameId: null,
         keyDownHandler: null,
@@ -115,6 +117,8 @@ export async function startPracticeSession(dotNetReference, typingArea, sessionI
     traceEl?.addEventListener("pointercancel", session.tracePointerUpHandler);
     traceEl?.addEventListener("wheel", session.traceWheelHandler, { passive: false });
     activeSession = session;
+    ensureCommentOverlay(session);
+
     session.resizeHandler = () => fitTargetToViewport(session);
     window.addEventListener("resize", session.resizeHandler);
 
@@ -157,6 +161,9 @@ export function disposePracticeSession() {
         activeSession.traceEl.removeEventListener("pointercancel", activeSession.tracePointerUpHandler);
         activeSession.traceEl.removeEventListener("wheel", activeSession.traceWheelHandler);
     }
+    clearCommentOverlay(activeSession);
+    activeSession.commentOverlayEl?.remove();
+    activeSession.commentLiveEl?.remove();
     activeSession = null;
 }
 
@@ -237,6 +244,7 @@ function handleTypingKeyDown(session, event) {
             session.typedWord += " ";
             session.startedAtMs ??= Date.now();
             renderTypedState(session, session.typedWord.length - 1);
+            revealCommentOverlayIfComplete(session);
             return;
         }
 
@@ -259,6 +267,7 @@ function handleTypingKeyDown(session, event) {
         session.typedWord += event.key;
         session.startedAtMs ??= Date.now();
         renderTypedState(session, session.typedWord.length - 1);
+        revealCommentOverlayIfComplete(session);
     }
 }
 
@@ -377,6 +386,7 @@ function mountCurrentWord(session) {
     session.contextLoading = false;
     session.attemptPersisted = false;
     clearFallback(session);
+    clearCommentOverlay(session);
 
     const fragment = document.createDocumentFragment();
     for (let i = 0; i < word.length; i++) {
@@ -881,4 +891,66 @@ function handleTraceWheel(session, event) {
 
     event.preventDefault();
     session.traceEl.scrollLeft += delta;
+}
+
+function ensureCommentOverlay(session) {
+    let overlay = session.typingArea.querySelector('[data-role="annotation-comments"]');
+    if (!overlay) {
+        overlay = document.createElement("aside");
+        overlay.dataset.role = "annotation-comments";
+        overlay.className = "annotation-comment-overlay";
+        overlay.hidden = true;
+        overlay.setAttribute("aria-label", "Annotation comments");
+        session.typingArea.appendChild(overlay);
+    }
+
+    let live = session.typingArea.querySelector('[data-role="annotation-comments-live"]');
+    if (!live) {
+        live = document.createElement("div");
+        live.dataset.role = "annotation-comments-live";
+        live.className = "annotation-comment-live";
+        live.setAttribute("aria-live", "polite");
+        live.setAttribute("aria-atomic", "true");
+        session.typingArea.appendChild(live);
+    }
+
+    session.commentOverlayEl = overlay;
+    session.commentLiveEl = live;
+}
+
+function clearCommentOverlay(session) {
+    if (session.commentOverlayEl) {
+        session.commentOverlayEl.replaceChildren();
+        session.commentOverlayEl.hidden = true;
+    }
+    if (session.commentLiveEl) session.commentLiveEl.textContent = "";
+}
+
+function revealCommentOverlayIfComplete(session) {
+    if (session.state !== "typing") return;
+    const targetIndex = getTargetIndex(session);
+    const wordObj = session.words[targetIndex];
+    if (normalizeMatchText(session.typedWord) !== normalizeMatchText(wordObj.text)) return;
+
+    const comments = Array.isArray(wordObj.comments)
+        ? wordObj.comments.filter(comment => typeof comment === "string" && comment.trim().length > 0)
+        : [];
+    if (comments.length === 0) {
+        clearCommentOverlay(session);
+        return;
+    }
+
+    ensureCommentOverlay(session);
+    const fragment = document.createDocumentFragment();
+    for (const comment of comments) {
+        const item = document.createElement("p");
+        item.className = "annotation-comment-item";
+        item.textContent = comment.trim();
+        fragment.appendChild(item);
+    }
+    session.commentOverlayEl.replaceChildren(fragment);
+    session.commentOverlayEl.hidden = false;
+    if (session.commentLiveEl) {
+        session.commentLiveEl.textContent = `Annotation comments: ${comments.map(comment => comment.trim()).join(". ")}`;
+    }
 }

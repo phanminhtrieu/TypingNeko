@@ -42,6 +42,8 @@ public sealed class HypothesisAnnotationResponse
     public DateTimeOffset? Updated { get; set; }
     [JsonPropertyName("target")]
     public List<HypothesisTarget> Target { get; set; } = [];
+    [JsonPropertyName("user")]
+    public string? User { get; set; }
 }
 
 public sealed class HypothesisTarget

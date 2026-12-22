@@ -40,6 +40,8 @@ public sealed class TypingNekoDbContext(DbContextOptions<TypingNekoDbContext> op
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.GroupId).HasMaxLength(200).IsRequired();
             entity.Property(x => x.HighlightText).HasMaxLength(500);
+            entity.Property(x => x.CommentText);
+            entity.Property(x => x.AuthorId).HasMaxLength(200);
             entity.Property(x => x.SelectorPrefix).HasMaxLength(500);
             entity.Property(x => x.SelectorSuffix).HasMaxLength(500);
             entity.Property(x => x.ContextStatus).HasConversion<string>().HasMaxLength(20);
