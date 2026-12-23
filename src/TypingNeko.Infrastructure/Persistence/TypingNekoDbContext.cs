@@ -12,6 +12,8 @@ public sealed class TypingNekoDbContext(DbContextOptions<TypingNekoDbContext> op
     public DbSet<VocabularyEntry> VocabularyEntries => Set<VocabularyEntry>();
     public DbSet<PracticeSession> PracticeSessions => Set<PracticeSession>();
     public DbSet<PracticeAttempt> PracticeAttempts => Set<PracticeAttempt>();
+    public DbSet<DailyPracticeAssignment> DailyPracticeAssignments => Set<DailyPracticeAssignment>();
+    public DbSet<DailyPracticeAssignmentWord> DailyPracticeAssignmentWords => Set<DailyPracticeAssignmentWord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -38,6 +40,13 @@ public sealed class TypingNekoDbContext(DbContextOptions<TypingNekoDbContext> op
             entity.Property(x => x.Id).ValueGeneratedNever();
             entity.Property(x => x.GroupId).HasMaxLength(200).IsRequired();
             entity.Property(x => x.HighlightText).HasMaxLength(500);
+            entity.Property(x => x.CommentText);
+            entity.Property(x => x.AuthorId).HasMaxLength(200);
+            entity.Property(x => x.SelectorPrefix).HasMaxLength(500);
+            entity.Property(x => x.SelectorSuffix).HasMaxLength(500);
+            entity.Property(x => x.ContextStatus).HasConversion<string>().HasMaxLength(20);
+            entity.Property(x => x.ContextSentence).HasMaxLength(2000);
+            entity.HasIndex(x => new { x.LearnerId, x.GroupId, x.CreatedAtUtc });
         });
 
         modelBuilder.Entity<VocabularyEntry>(entity =>
@@ -49,10 +58,42 @@ public sealed class TypingNekoDbContext(DbContextOptions<TypingNekoDbContext> op
             entity.HasIndex(x => new { x.LearnerId, x.GroupId, x.NormalizedText }).IsUnique();
         });
 
-        modelBuilder.Entity<PracticeSession>().HasKey(x => x.Id);
-        modelBuilder.Entity<PracticeSession>().Property(x => x.GroupId).HasMaxLength(200);
+        modelBuilder.Entity<PracticeSession>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.GroupId).HasMaxLength(200);
+            entity.HasOne(x => x.DailyPracticeAssignment)
+                .WithMany(x => x.Sessions)
+                .HasForeignKey(x => x.DailyPracticeAssignmentId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
         modelBuilder.Entity<PracticeAttempt>().HasKey(x => x.Id);
         modelBuilder.Entity<PracticeAttempt>().Property(x => x.DisplayTextSnapshot).HasMaxLength(500);
+        modelBuilder.Entity<PracticeAttempt>().HasIndex(x => x.DailyPracticeAssignmentWordId);
+
+        modelBuilder.Entity<DailyPracticeAssignment>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.GroupId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.TimeZoneId).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.TagSelectionKey).HasMaxLength(64).HasDefaultValue("legacy").IsRequired();
+            entity.Property(x => x.SelectedTagsJson).HasDefaultValue("[]").IsRequired();
+            entity.Property(x => x.PracticeDate).HasColumnType("date");
+            entity.HasIndex(x => new { x.LearnerId, x.GroupId, x.PracticeDate, x.TagSelectionKey }).IsUnique();
+            entity.HasMany(x => x.Words)
+                .WithOne(x => x.Assignment)
+                .HasForeignKey(x => x.AssignmentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DailyPracticeAssignmentWord>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.SourceAnnotationId).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.DisplayTextSnapshot).HasMaxLength(500).IsRequired();
+            entity.HasIndex(x => new { x.AssignmentId, x.Ordinal }).IsUnique();
+            entity.HasIndex(x => new { x.AssignmentId, x.SourceAnnotationId }).IsUnique();
+        });
 
         base.OnModelCreating(modelBuilder);
     }

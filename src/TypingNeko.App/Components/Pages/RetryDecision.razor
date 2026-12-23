@@ -1,0 +1,19 @@
+<section class="retry-decision" data-role="retry-decision" role="dialog" aria-modal="true" aria-label="Did you understand this word?" tabindex="-1" hidden>
+    <div class="retry-decision-content">
+        <p class="retry-decision-title">Did you understand this word?</p>
+        <div class="retry-choice-grid" role="group" aria-label="Choose whether to retry this word">
+            <button class="retry-choice retry-choice-again" type="button" data-role="retry-choice" data-choice="retry" aria-pressed="false">
+                <span class="retry-choice-arrow" aria-hidden="true">←</span>
+                <span class="retry-choice-copy"><strong>Retry</strong><small>practice again</small></span>
+                <kbd class="retry-choice-hotkey retry-choice-hotkey-left" aria-label="F key">F</kbd>
+            </button>
+            <button class="retry-choice retry-choice-next is-selected" type="button" data-role="retry-choice" data-choice="not-retry" aria-pressed="true">
+                <span class="retry-choice-arrow" aria-hidden="true">→</span>
+                <span class="retry-choice-copy"><strong>Not retry</strong><small>move on</small></span>
+                <kbd class="retry-choice-hotkey retry-choice-hotkey-right" aria-label="J key">J</kbd>
+            </button>
+        </div>
+        <p class="retry-decision-hint" data-role="retry-decision-hint">Not retry is selected. Press J, →, or Space to confirm; use F or ← to change to Retry.</p>
+        <button class="retry-confirm" type="button" data-role="retry-confirm">Continue</button>
+    </div>
+</section>

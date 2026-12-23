@@ -3,13 +3,19 @@
 @rendermode InteractiveServer
 @using TypingNeko.Application.Contracts
 @using TypingNeko.Domain.Entities
+@using TypingNeko.App.Services
 @inject VocabularyService VocabularyService
 @inject PracticeSessionService PracticeService
+@inject DailyPracticeService DailyPracticeService
 @inject HypothesisSyncService SyncService
 @inject HypothesisAccountService AccountService
 @inject VocabularyTagService TagService
 @inject CurrentWorkspaceAccessor Workspace
 @inject IJSRuntime JS
+@inject VocabularyContextService ContextService
+@inject AnnotationCommentService AnnotationComments
+@inject NavigationManager Navigation
+@inject RoomListCacheService RoomCache
 @implements IAsyncDisposable
 
 <PageTitle>Practice</PageTitle>
@@ -35,7 +41,7 @@
             }
         </section>
     }
-    else if (selectedRoom is null)
+    else if (selectedRoom is null && dailyAssignmentId is null)
     {
         <section class="typing-empty">
             <p class="typing-kicker">room unavailable</p>
@@ -46,76 +52,82 @@
     else if (available.Count == 0)
     {
         <section class="typing-empty">
-            <p class="typing-kicker">no words in @selectedRoom.Name</p>
+            <p class="typing-kicker">no words in @(selectedRoom?.Name ?? "this room")</p>
             <h1>Sync this room first.</h1>
             <a href="/" class="typing-link">go to dashboard</a>
         </section>
     }
     else if (sessionResult is not null)
     {
-        <section class="typing-result" tabindex="0" @ref="resultArea" aria-live="polite" aria-label="Test complete. Press Tab to restart.">
-            <p class="typing-kicker">test complete</p>
-            <div class="result-wpm"><strong>@Wpm</strong><span>wpm</span></div>
-            <div class="result-stats">
-                <div><strong>@sessionResult.AccuracyPercent.ToString("0.0")%</strong><span>accuracy</span></div>
-                <div><strong>@sessionResult.WordsCompleted/@sessionResult.WordsAttempted</strong><span>words</span></div>
-                <div><strong>@((sessionResult.ElapsedMilliseconds / 1000.0).ToString("0.0"))s</strong><span>time</span></div>
-            </div>
-            <button type="button" class="restart-button" @onclick="RestartAsync">again <kbd>tab</kbd></button>
-        </section>
+        <div class="typing-stage typing-stage-result">
+            <section class="typing-result" tabindex="0" @ref="resultArea" aria-live="polite" aria-label="Test complete. Press Escape to restart.">
+                <p class="typing-kicker">test complete</p>
+                <div class="result-wpm"><strong>@finalWpm</strong><span>wpm</span></div>
+                <div class="result-stats">
+                    <div><strong>@sessionResult.AccuracyPercent.ToString("0.0")%</strong><span>accuracy</span></div>
+                    <div><strong>@sessionResult.WordsCompleted/@sessionResult.WordsAttempted</strong><span>words</span></div>
+                    <div><strong>@((sessionResult.ElapsedMilliseconds / 1000.0).ToString("0.0"))s</strong><span>time</span></div>
+                </div>
+                <button type="button" class="restart-button" @onclick="RestartAsync">again <kbd>Esc</kbd></button>
+                @if (dailyReturn is not null)
+                {
+                    <a class="daily-return-link" href="@dailyReturn">back to daily schedule</a>
+                }
+            </section>
+            <WordTrace @key="sessionId" Words="testWords" CurrentIndex="null" LastSubmittedIndex="@(testWords.Count - 1)" IsComplete="true" SessionId="@(sessionId ?? Guid.Empty)" />
+        </div>
     }
     else
     {
-        <header class="typing-toolbar">
-            <div class="mode-label">@completedCount / @testWords.Count</div>
-            <div class="word-options" aria-label="Word count">
-                @foreach (var count in new[] { 25, 50, 100 })
-                {
-                    <button type="button" class="word-option @(wordCount == count ? "active" : null)" @onclick="() => ChangeWordCountAsync(count)">@count</button>
-                }
-            </div>
-            <div class="live-stat"><strong>@Wpm</strong><span>wpm</span></div>
-        </header>
-
-        <section class="single-word-test" tabindex="0" @ref="typingArea" @onkeydown="HandleKeyDown" @onkeydown:preventDefault="true" aria-label="Typing test. Type the word, then press space to submit.">
-            @if (currentIndex < testWords.Count)
+        <header class="typing-toolbar" @key="@($"toolbar-{sessionId}")">
+            <div class="mode-label" data-role="mode-label">0 / @testWords.Count</div>
+            @if (dailyAssignmentId is null)
             {
-                var word = testWords[currentIndex].DisplayText;
-                var isWordComplete = word.Length == typedWord.Length && string.Equals(word, typedWord, StringComparison.Ordinal);
-                <div class="single-word @(isWordComplete ? "complete" : null) @(shakeWord ? "shake" : null)" aria-live="polite">
-                    @for (var charIndex = 0; charIndex < word.Length; charIndex++)
+                <div class="word-options" aria-label="Word count">
+                    @foreach (var count in new[] { 25, 50, 100 })
                     {
-                        var expectedLetter = word[charIndex];
-                        var displayLetter = charIndex < typedWord.Length ? typedWord[charIndex] : expectedLetter;
-                        var state = charIndex < typedWord.Length
-                            ? (typedWord[charIndex] == expectedLetter ? "correct" : "wrong")
-                            : (charIndex == typedWord.Length ? "next" : "pending");
-                        var typedState = charIndex == lastTypedIndex ? "just-typed" : "";
-                        <span class="letter @state @typedState">@displayLetter</span>
-                    }
-                    @for (var extraIndex = word.Length; extraIndex < typedWord.Length; extraIndex++)
-                    {
-                        <span class="letter wrong extra">@typedWord[extraIndex]</span>
+                        <button type="button" class="word-option @(wordCount == count ? "active" : null)" @onclick="() => ChangeWordCountAsync(count)">@count</button>
                     }
                 </div>
             }
-        </section>
-
-        <footer class="typing-footer">
-            <button type="button" class="restart-button" @onclick="RestartAsync">restart <kbd>tab</kbd></button>
-            @if (currentIndex < testWords.Count && testWords[currentIndex].DisplayText.Contains(' '))
-            {
-                <span>type the phrase, then press <kbd>space</kbd></span>
-            }
             else
             {
-                <span>type the word, then press <kbd>space</kbd></span>
+                <div class="word-options daily-mode-label">daily section</div>
             }
+            <div class="live-stat"><strong data-role="wpm-value">0</strong><span>wpm</span></div>
+        </header>
+
+        <div class="typing-stage">
+            <section class="single-word-test" @key="@($"area-{sessionId}")" tabindex="0" @ref="typingArea" aria-label="Typing test. Type the word, then press space to submit." aria-busy="@(contextsReady ? "false" : "true")" aria-disabled="@(contextsReady ? "false" : "true")">
+                @if (testWords.Count > 0)
+                {
+                    var word = testWords[0].DisplayText;
+                    <div class="single-word" data-role="single-word" aria-live="polite">
+                        @for (var charIndex = 0; charIndex < word.Length; charIndex++)
+                        {
+                            var state = charIndex == 0 ? "next" : "pending";
+                            <span class="letter @state">@word[charIndex]</span>
+                        }
+                    </div>
+                }
+                <div class="context-hint" data-role="context-hint" aria-live="polite"></div>
+                <div class="context-preload-status" role="status" data-role="context-preload-status" hidden="@contextsReady">Loading saved context before typing…</div>
+                <div class="fallback-context" data-role="fallback-context" hidden aria-live="polite"></div>
+                <RetryDecision />
+            </section>
+            <WordTrace @key="sessionId" Words="testWords" CurrentIndex="0" SessionId="@(sessionId ?? Guid.Empty)" />
+        </div>
+
+        <footer class="typing-footer" @key="@($"footer-{sessionId}")">
+            <button type="button" class="restart-button" @onclick="RestartAsync">restart <kbd>Esc</kbd></button>
+            <span>press <kbd>tab</kbd> to review the word trace</span>
         </footer>
     }
 </main>
 
 @code {
+    private sealed record ClientPracticeWord(Guid Id, string Text, IReadOnlyList<string> Comments);
+
     private Guid LearnerId;
     private IReadOnlyList<HypothesisRoomDto> rooms = [];
     private IReadOnlyList<HypothesisRoomDto> roomChoices => rooms.Where(x => x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId).ToList();
@@ -126,42 +138,72 @@
     private ElementReference resultArea;
     private IJSObjectReference? keyboardModule;
     private DotNetObjectReference<TypingTest>? dotNetReference;
+    private readonly SemaphoreSlim dbLock = new(1, 1);
     private Guid? sessionId;
+    private Guid? initializedSessionId;
+    private Guid? resultTraceSessionId;
     private int wordCount = 25;
-    private int currentIndex;
-    private int completedCount;
-    private string typedWord = string.Empty;
-    private int correctCharacters;
-    private DateTimeOffset? startedAtUtc;
+    private int finalWpm;
     private SessionResultDto? sessionResult;
+    private Guid? dailyAssignmentId;
+    private string? dailyTimeZone;
+    private string? dailyReturn;
     private bool shouldFocus;
-    private bool shakeWord;
-    private int lastTypedIndex = -1;
+    private bool contextsReady = true;
+    private bool disposed;
 
     [SupplyParameterFromQuery(Name = "groupId")]
     public string? GroupId { get; set; }
-
-    private int Wpm
-    {
-        get
-        {
-            if (startedAtUtc is null) return 0;
-            var elapsedMinutes = Math.Max((DateTimeOffset.UtcNow - startedAtUtc.Value).TotalMinutes, 1.0 / 60.0);
-            return Math.Max(0, (int)Math.Round(correctCharacters / 5.0 / elapsedMinutes));
-        }
-    }
+    [SupplyParameterFromQuery(Name = "dailySessionId")]
+    public Guid? DailySessionId { get; set; }
+    [SupplyParameterFromQuery(Name = "dailyTimeZone")]
+    public string? DailyTimeZone { get; set; }
+    [SupplyParameterFromQuery(Name = "dailyReturn")]
+    public string? DailyReturn { get; set; }
 
     protected override async Task OnParametersSetAsync()
     {
         LearnerId = await Workspace.GetLearnerIdAsync();
-        var token = await AccountService.GetActiveCredentialAsync(LearnerId);
-        var result = await SyncService.GetRoomsAsync(LearnerId, token);
-        rooms = result.Rooms;
+        var cachedRooms = RoomCache.TryGet(LearnerId);
+        if (cachedRooms is not null)
+        {
+            rooms = cachedRooms;
+            selectedRoom = string.IsNullOrWhiteSpace(GroupId)
+                ? null
+                : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+            await InvokeAsync(StateHasChanged);
+        }
+
+        var cachedCounts = await Workspace.GetCachedRoomCountsAsync();
+        rooms = await RoomCache.LoadStoredAsync(LearnerId, cachedCounts);
         selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
-        available = selectedRoom is null
-            ? []
-            : await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, null, true);
-        if (available.Count > 0) await RestartAsync();
+        dailyTimeZone = DailyTimeZone;
+        dailyReturn = IsSafeDailyReturn(DailyReturn) ? DailyReturn : null;
+        if (DailySessionId is Guid dailySessionId)
+        {
+            var dailySession = await DailyPracticeService.LoadSessionAsync(LearnerId, dailySessionId, dailyTimeZone);
+            if (!dailySession.IsActive)
+            {
+                Navigation.NavigateTo(dailyReturn ?? $"/daily?groupId={Uri.EscapeDataString(dailySession.GroupId)}", replace: true);
+                return;
+            }
+            dailyAssignmentId = dailySession.AssignmentId;
+            available = dailySession.Words;
+            testWords = dailySession.Words;
+            sessionId = dailySession.SessionId;
+            contextsReady = false;
+            sessionResult = null;
+            initializedSessionId = null;
+            shouldFocus = available.Count > 0;
+        }
+        else
+        {
+            dailyAssignmentId = null;
+            available = selectedRoom is null
+                ? []
+                : await VocabularyService.SearchAsync(LearnerId, selectedRoom.GroupId, null, true);
+            if (available.Count > 0) await RestartAsync();
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -170,10 +212,52 @@
         {
             keyboardModule = await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Pages/TypingTest.razor.js");
             dotNetReference = DotNetObjectReference.Create(this);
-            await keyboardModule.InvokeVoidAsync("registerCompletionShortcut", dotNetReference);
+            if (keyboardModule is not null)
+            {
+                await keyboardModule.InvokeVoidAsync("registerCompletionShortcut", dotNetReference);
+            }
         }
 
-        if (available.Count > 0 && shouldFocus)
+        if (keyboardModule is not null && dotNetReference is not null)
+        {
+            if (available.Count > 0 && sessionResult is null && sessionId is not null && initializedSessionId != sessionId)
+            {
+                initializedSessionId = sessionId;
+                IReadOnlyDictionary<Guid, IReadOnlyList<string>> comments;
+                await dbLock.WaitAsync();
+                try
+                {
+                    if (disposed) return;
+                    comments = await AnnotationComments.LoadForSessionAsync(
+                        sessionId.Value,
+                        LearnerId,
+                        testWords.Select(w => w.Id).ToArray());
+                }
+                finally
+                {
+                    dbLock.Release();
+                }
+                var clientWords = testWords
+                    .Select(w => new ClientPracticeWord(w.Id, w.DisplayText, comments.TryGetValue(w.Id, out var itemComments)
+                        ? itemComments
+                        : Array.Empty<string>()))
+                    .ToArray();
+                await keyboardModule.InvokeVoidAsync("startPracticeSession", dotNetReference, typingArea, sessionId.Value, clientWords);
+            }
+            else if ((sessionResult is not null || available.Count == 0) && initializedSessionId is not null)
+            {
+                initializedSessionId = null;
+                await keyboardModule.InvokeVoidAsync("disposePracticeSession");
+            }
+        }
+
+        if (keyboardModule is not null && sessionResult is not null && sessionId is not null && resultTraceSessionId != sessionId)
+        {
+            resultTraceSessionId = sessionId;
+            await keyboardModule.InvokeVoidAsync("scrollTraceToMostRecent");
+        }
+
+        if (available.Count > 0 && shouldFocus && (sessionResult is not null || contextsReady))
         {
             shouldFocus = false;
             if (sessionResult is not null)
@@ -197,77 +281,53 @@
     {
         if (available.Count == 0) return;
 
+        if (dailyAssignmentId is Guid assignmentId)
+        {
+            var dailyStart = await DailyPracticeService.StartAssignmentAsync(LearnerId, assignmentId, dailyTimeZone);
+            testWords = dailyStart.Words;
+            sessionId = dailyStart.SessionId;
+            contextsReady = false;
+            initializedSessionId = null;
+            sessionResult = null;
+            finalWpm = 0;
+            shouldFocus = true;
+            return;
+        }
+
+        if (selectedRoom is null) return;
+
         var random = Random.Shared;
-        testWords = available
+        var nextWords = available
             .OrderBy(_ => random.Next())
             .Take(Math.Min(wordCount, available.Count))
             .ToList();
 
-        if (selectedRoom is null) return;
-        var result = await PracticeService.StartAsync(LearnerId, selectedRoom.GroupId, testWords.Select(x => x.Id).ToList());
+        SessionResultDto result;
+        await dbLock.WaitAsync();
+        try
+        {
+            if (disposed) return;
+            result = await PracticeService.StartAsync(LearnerId, selectedRoom.GroupId, nextWords.Select(x => x.Id).ToList());
+        }
+        finally
+        {
+            dbLock.Release();
+        }
+
+        testWords = nextWords;
         sessionId = result.SessionId;
+        contextsReady = false;
+        initializedSessionId = null;
         sessionResult = null;
-        currentIndex = 0;
-        completedCount = 0;
-        typedWord = string.Empty;
-        correctCharacters = 0;
-        startedAtUtc = null;
+        finalWpm = 0;
         shouldFocus = true;
-        shakeWord = false;
-        lastTypedIndex = -1;
     }
 
-    private async Task HandleKeyDown(KeyboardEventArgs args)
+    [JSInvokable]
+    public async Task RestartFromClientAsync()
     {
-        if (args.Key == "Tab" || args.Key == "Escape")
-        {
-            await RestartAsync();
-            return;
-        }
-
-        if (sessionId is null || currentIndex >= testWords.Count) return;
-
-        if (args.Key == "Backspace")
-        {
-            if (typedWord.Length > 0) typedWord = typedWord[..^1];
-            lastTypedIndex = typedWord.Length - 1;
-            return;
-        }
-
-        var currentWord = testWords[currentIndex].DisplayText;
-
-        if (args.Key == " ")
-        {
-            if (currentWord.Contains(' ') && typedWord.Length < currentWord.Length)
-            {
-                typedWord += ' ';
-                lastTypedIndex = typedWord.Length - 1;
-                startedAtUtc ??= DateTimeOffset.UtcNow;
-                return;
-            }
-
-            await SubmitCurrentWordAsync();
-            return;
-        }
-
-        if (args.Key == "Enter")
-        {
-            await SubmitCurrentWordAsync();
-            return;
-        }
-
-        if (args.Key.Length == 1)
-        {
-            var current = testWords[currentIndex].DisplayText;
-            if (typedWord.Length < current.Length && args.Key[0] == current[typedWord.Length])
-            {
-                correctCharacters++;
-            }
-            typedWord += args.Key;
-            startedAtUtc ??= DateTimeOffset.UtcNow;
-        }
-
-        lastTypedIndex = typedWord.Length - 1;
+        await RestartAsync();
+        await InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]
@@ -279,72 +339,112 @@
         await InvokeAsync(StateHasChanged);
     }
 
-    private async Task SubmitCurrentWordAsync()
+    [JSInvokable]
+    public async Task RecordAttemptFromClientAsync(Guid targetSessionId, Guid entryId, string typedText)
     {
-        if (sessionId is null || currentIndex >= testWords.Count) return;
-
-        var current = testWords[currentIndex];
-
-        if (!string.Equals(typedWord, current.DisplayText, StringComparison.Ordinal))
+        await dbLock.WaitAsync();
+        try
         {
-            await TriggerShakeAsync();
-            shouldFocus = true;
-            await InvokeAsync(StateHasChanged);
-            return;
+            if (disposed || sessionId != targetSessionId) return;
+            await PracticeService.SubmitAttemptAsync(targetSessionId, LearnerId, entryId, typedText);
         }
-
-        var result = await PracticeService.SubmitAttemptAsync(sessionId.Value, LearnerId, current.Id, typedWord);
-
-        if (!result.Completed)
+        finally
         {
-            await TriggerShakeAsync();
-            shouldFocus = true;
-            await InvokeAsync(StateHasChanged);
-            return;
+            dbLock.Release();
         }
+    }
 
-        typedWord = string.Empty;
-        lastTypedIndex = -1;
-        completedCount++;
-        currentIndex++;
-        shouldFocus = true;
-
-        if (currentIndex >= testWords.Count)
+    [JSInvokable]
+    public async Task CompleteSessionFromClientAsync(Guid targetSessionId, int wpm)
+    {
+        await dbLock.WaitAsync();
+        try
         {
-            sessionResult = await PracticeService.CompleteAsync(sessionId.Value, LearnerId);
+            if (disposed || sessionId != targetSessionId || sessionResult is not null) return;
+            finalWpm = wpm;
+            sessionResult = await PracticeService.CompleteAsync(targetSessionId, LearnerId);
+            shouldFocus = true;
+        }
+        finally
+        {
+            dbLock.Release();
         }
 
         await InvokeAsync(StateHasChanged);
     }
 
-    private async Task TriggerShakeAsync()
+    [JSInvokable]
+    public async Task<IReadOnlyList<CachedVocabularyContextDto>> PreloadSavedContextsFromClientAsync(
+        Guid targetSessionId,
+        Guid[] entryIds)
     {
-        shakeWord = false;
+        await dbLock.WaitAsync();
+        try
+        {
+            if (disposed || sessionId != targetSessionId) return [];
+            return await ContextService.LoadSavedContextsAsync(targetSessionId, LearnerId, entryIds);
+        }
+        finally
+        {
+            dbLock.Release();
+        }
+    }
+
+    [JSInvokable]
+    public async Task MarkContextsReadyFromClientAsync(Guid targetSessionId)
+    {
+        await dbLock.WaitAsync();
+        try
+        {
+            if (disposed || sessionId != targetSessionId) return;
+            contextsReady = true;
+        }
+        finally
+        {
+            dbLock.Release();
+        }
+
         await InvokeAsync(StateHasChanged);
-        await Task.Delay(20);
-        shakeWord = true;
-        await InvokeAsync(StateHasChanged);
-        await Task.Delay(420);
-        shakeWord = false;
-        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task<VocabularyContextResult> ResolveContextFromClientAsync(Guid targetSessionId, Guid entryId)
+    {
+        await dbLock.WaitAsync();
+        try
+        {
+            if (disposed || sessionId != targetSessionId) return new VocabularyContextResult("unavailable", [], "Practice session is unavailable.");
+            return await ContextService.ResolveAsync(targetSessionId, LearnerId, entryId);
+        }
+        finally
+        {
+            dbLock.Release();
+        }
     }
 
     private static string RoomUrl(string groupId) => $"/typing?groupId={System.Uri.EscapeDataString(groupId)}";
+    private static bool IsSafeDailyReturn(string? value)
+        => !string.IsNullOrWhiteSpace(value) && value.StartsWith("/daily", StringComparison.Ordinal) && !value.StartsWith("//", StringComparison.Ordinal);
 
     public async ValueTask DisposeAsync()
     {
+        disposed = true;
         dotNetReference?.Dispose();
 
-        if (keyboardModule is null) return;
+        if (keyboardModule is not null)
+        {
+            try
+            {
+                await keyboardModule.InvokeVoidAsync("disposePracticeSession");
+                await keyboardModule.InvokeVoidAsync("unregisterCompletionShortcut");
+                await keyboardModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The browser may already have disconnected while the component is being disposed.
+            }
+        }
 
-        try
-        {
-            await keyboardModule.InvokeVoidAsync("unregisterCompletionShortcut");
-            await keyboardModule.DisposeAsync();
-        }
-        catch (JSDisconnectedException)
-        {
-            // The browser may already have disconnected while the component is being disposed.
-        }
+        dbLock.Dispose();
     }
 }

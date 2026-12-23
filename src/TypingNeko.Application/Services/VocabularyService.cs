@@ -18,11 +18,20 @@ public sealed class VocabularyService(TypingNekoDbContext db)
             entries = entries.Where(x => x.NormalizedText.Contains(normalized));
         }
 
-        var items = await entries.OrderBy(x => x.DisplayText).ToListAsync();
-        return items.Select(x => new VocabularyDto(x.Id, x.DisplayText, x.IsActive,
-            db.HypothesisAnnotations.AsNoTracking().Where(a => a.HighlightText == x.DisplayText && a.LearnerId == learnerId && a.GroupId == groupId).Select(a => a.Uri).FirstOrDefault(),
-            db.HypothesisAnnotations.AsNoTracking().Where(a => a.HighlightText == x.DisplayText && a.LearnerId == learnerId && a.GroupId == groupId).Select(a => a.Id).FirstOrDefault(),
-            x.IsPhraseConfirmed, x.GroupId)).ToList();
+        var orderedEntries = await entries.OrderBy(x => x.DisplayText).ToListAsync();
+        var annotations = await db.HypothesisAnnotations.AsNoTracking()
+            .Where(a => a.LearnerId == learnerId && a.GroupId == groupId)
+            .ToListAsync();
+        var firstAnnotationByText = annotations
+            .GroupBy(a => a.HighlightText, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+
+        return orderedEntries.Select(entry =>
+        {
+            firstAnnotationByText.TryGetValue(entry.DisplayText, out var annotation);
+            return new VocabularyDto(entry.Id, entry.DisplayText, entry.IsActive,
+                annotation?.Uri, annotation?.Id.ToString(), entry.IsPhraseConfirmed, entry.GroupId);
+        }).ToList();
     }
 
     public async Task UpdateAsync(Guid learnerId, string groupId, Guid vocabularyId, bool? isActive, bool? isPhraseConfirmed)

@@ -1,0 +1,487 @@
+@page "/daily"
+@attribute [Authorize]
+@rendermode InteractiveServer
+@using TypingNeko.Application.Contracts
+@using TypingNeko.Domain.Entities
+@using TypingNeko.App.Services
+@inject DailyPracticeService DailyService
+@inject DailyPracticeCalendar Calendar
+@inject HypothesisSyncService SyncService
+@inject HypothesisAccountService AccountService
+@inject CurrentWorkspaceAccessor Workspace
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject VocabularyTagService TagService
+@inject RoomListCacheService RoomCache
+@implements IAsyncDisposable
+
+<PageTitle>Daily Practice</PageTitle>
+
+<main class="daily-shell">
+    @if (string.IsNullOrWhiteSpace(GroupId))
+    {
+        <section class="daily-intro">
+            <p class="eyebrow">A LITTLE PRACTICE, EVERY DAY</p>
+            <h1>Choose a room for your daily practice.</h1>
+            <p>Each day has its own section. Today and previous days are available; future days unlock as they arrive.</p>
+        </section>
+        @if (roomChoices.Count == 0)
+        {
+            <section class="daily-empty"><h2>No rooms available</h2><p>Connect or sync a Hypothesis room before starting daily practice.</p><a class="text-button" href="/">go to dashboard</a></section>
+        }
+        else
+        {
+            <section class="daily-room-grid" aria-label="Choose a room">
+                @foreach (var room in roomChoices)
+                {
+                    <a class="daily-room-card" href="@RoomUrl(room.GroupId)"
+                       aria-disabled="@isStarting"
+                       tabindex="@(isStarting ? -1 : 0)"
+                       @onclick="() => ChooseRoomAsync(room.GroupId)"
+                       @onclick:preventDefault="true">
+                        <span class="eyebrow">DAILY PRACTICE</span>
+                        <strong>@room.Name</strong>
+                        <span>@(startingGroupId == room.GroupId ? "Starting today's practice…" : $"{room.VocabularyCount} words available") <span aria-hidden="true">→</span></span>
+                    </a>
+                }
+            </section>
+                @if (roomStartMessage is not null)
+                {
+                    <p class="daily-room-start-message" role="status">@roomStartMessage</p>
+                }
+        }
+        @if (tagChooserOpen)
+        {
+            <div class="daily-tag-backdrop">
+                <section class="daily-tag-dialog" role="dialog" aria-modal="true" aria-labelledby="daily-tag-title" tabindex="-1" @ref="tagDialog" @onkeydown="HandleTagDialogKeydown">
+                    <p class="eyebrow">DAILY PRACTICE</p>
+                    <h2 id="daily-tag-title">Choose your tags</h2>
+                    <p class="daily-tag-description">Pick the vocabulary you want to practice in @pendingRoomName.</p>
+                    <div class="daily-tag-select-all-row">
+                        <span class="daily-tag-selection-count" aria-live="polite">@pendingSelectedTags.Count of @availableTagOptions.Count selected</span>
+                        <button type="button" class="daily-tags-select-all" @onclick="SelectAllPendingTags">Select all</button>
+                    </div>
+                    <div class="daily-tag-options" role="group" aria-label="Vocabulary tags">
+                        @foreach (var tag in availableTagOptions)
+                        {
+                            <label class="daily-tag-option">
+                                <input type="checkbox" checked="@pendingSelectedTags.Contains(tag, StringComparer.OrdinalIgnoreCase)" @onchange="() => TogglePendingTag(tag)" />
+                                <span>@tag</span>
+                            </label>
+                        }
+                    </div>
+                    @if (pendingSelectedTags.Count == 0)
+                    {
+                        <p class="daily-tag-message" role="status">Select at least one tag to continue.</p>
+                    }
+                    <footer class="daily-tag-actions">
+                        <button type="button" class="daily-tags-cancel" @onclick="CancelTagSelection">Cancel</button>
+                        <button type="button" class="primary-button daily-tags-confirm" disabled="@(pendingSelectedTags.Count == 0 || isStarting)" @onclick="ConfirmTagSelectionAsync">
+                            @(isStarting ? "starting…" : "continue")
+                        </button>
+                    </footer>
+                </section>
+            </div>
+        }
+    }
+    else if (selectedRoom is null)
+    {
+        <section class="daily-empty"><h1>Room unavailable</h1><p>This room is not in the last known membership list.</p><a class="text-button" href="/daily">choose another room</a></section>
+    }
+    else
+    {
+        <header class="daily-page-heading">
+            <div>
+                <a class="daily-back-link" href="/">← rooms</a>
+                <p class="eyebrow">DAILY PRACTICE · @selectedRoom.Name</p>
+                <h1>One day at a time.</h1>
+            </div>
+            <span class="daily-source-count">@selectedRoom.VocabularyCount words in this room</span>
+        </header>
+
+        @if (isLoading)
+        {
+            <section class="daily-empty" role="status">Loading your week…</section>
+        }
+        else if (schedule is not null)
+        {
+            <section class="daily-calendar" aria-label="Daily practice calendar">
+                <header class="daily-calendar-heading">
+                    <button type="button" class="daily-week-nav" aria-label="Previous week" @onclick="() => MoveWeek(-7)">←</button>
+                    <div class="daily-week-label">
+                        <span class="eyebrow">YOUR WEEK</span>
+                        <h2>@WeekLabel(schedule.WeekStart)</h2>
+                    </div>
+                    <button type="button" class="daily-week-nav" aria-label="Next week" @onclick="() => MoveWeek(7)">→</button>
+                </header>
+
+                <div class="daily-day-list" role="group" aria-label="Choose a day">
+                    @foreach (var day in schedule.Days)
+                    {
+                        var isSelected = day.Date == selectedDate;
+                        <button type="button"
+                                class="daily-day @(isSelected ? "is-selected" : null) @(day.IsToday ? "is-today" : null) @(day.IsCompleted ? "is-complete" : null) @(day.IsFuture ? "is-locked" : null)"
+                                aria-label="@DayLabel(day)"
+                                aria-pressed="@isSelected"
+                                disabled="@day.IsFuture"
+                                @onclick="() => SelectDayAsync(day.Date)">
+                            <span class="daily-day-name">@day.Date.ToString("ddd")</span>
+                            <strong class="daily-day-number">@day.Date.Day</strong>
+                            <span class="daily-day-status" aria-hidden="true">@(day.IsFuture ? "·" : day.IsCompleted ? "✓" : day.HasSection ? "•" : "—")</span>
+                        </button>
+                    }
+                </div>
+
+                @if (section is null)
+                {
+                    <div class="daily-section-summary daily-section-empty" role="status">
+                        @if (selectedDate > schedule.Today)
+                        {
+                            <div><p class="eyebrow">FUTURE DAY · @selectedDate.ToString("dddd, MMMM d")</p><h2>This day is still locked</h2><p>Your section will become available when this date arrives.</p></div>
+                            <button class="primary-button" type="button" disabled>locked</button>
+                        }
+                        else
+                        {
+                            <div><p class="eyebrow">@selectedDate.ToString("dddd, MMMM d")</p><h2>No section available</h2><p>Sync this room or add active words before practicing this day.</p></div>
+                            <button class="primary-button" type="button" disabled>start practice</button>
+                        }
+                    </div>
+                }
+                else
+                {
+                    <div class="daily-section-summary">
+                        <div>
+                            <p class="eyebrow">@selectedDate.ToString("dddd, MMMM d") @(section.IsCompleted ? "· COMPLETED" : "· READY")</p>
+                            <h2>@section.WordCount <span>@(section.WordCount == 1 ? "word" : "words")</span></h2>
+                            <p>@(section.IsCompleted ? "You can revisit this section whenever you like." : "Your words are saved for this day, ready when you are.")</p>
+                        </div>
+                        <button class="primary-button" type="button" disabled="@isStarting" @onclick="StartSelectedDayAsync">
+                            @(isStarting ? "starting…" : section.IsCompleted ? "practice again" : "start practice")
+                        </button>
+                    </div>
+                }
+            </section>
+        }
+        else
+        {
+            <section class="daily-empty" role="status">
+                @(scheduleMessage ?? "Your daily schedule is unavailable right now.")
+            </section>
+        }
+    }
+</main>
+
+@code {
+    private Guid learnerId;
+    private IReadOnlyList<HypothesisRoomDto> rooms = [];
+    private IReadOnlyList<HypothesisRoomDto> roomChoices => rooms.Where(x => x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId).ToArray();
+    private HypothesisRoomDto? selectedRoom;
+    private DailyPracticeScheduleDto? schedule;
+    private DailyPracticeSectionDto? section;
+    private IJSObjectReference? module;
+    private string? timeZoneId;
+    private bool timeZoneLoaded;
+    private bool isLoading;
+    private bool isStarting;
+    private string? startingGroupId;
+    private string? roomStartMessage;
+    private string? scheduleMessage;
+    private string? metadataSyncRoom;
+    private IReadOnlyList<string>? selectedTags;
+    private IReadOnlyList<string> availableTagOptions = [];
+    private List<string> pendingSelectedTags = [];
+    private string? pendingGroupId;
+    private string pendingRoomName = string.Empty;
+    private bool tagChooserOpen;
+    private bool shouldFocusTagDialog;
+    private ElementReference tagDialog;
+    private DateOnly selectedDate = DateOnly.FromDateTime(DateTime.UtcNow);
+    private DateOnly weekStart = DailyPracticeCalendar.MondayOf(DateOnly.FromDateTime(DateTime.UtcNow));
+    private int scheduleRequestId;
+
+    private sealed record DailySyncMutationResponse(SyncResult Result, int? ActiveCount);
+
+    [SupplyParameterFromQuery(Name = "groupId")]
+    public string? GroupId { get; set; }
+    [SupplyParameterFromQuery(Name = "weekStart")]
+    public string? WeekStartQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "date")]
+    public string? SelectedDateQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "tag")]
+    public string[]? SelectedTagsQuery { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        learnerId = await Workspace.GetLearnerIdAsync();
+        var cachedRooms = RoomCache.TryGet(learnerId);
+        if (cachedRooms is not null)
+        {
+            rooms = cachedRooms;
+            selectedRoom = string.IsNullOrWhiteSpace(GroupId)
+                ? null
+                : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+            await InvokeAsync(StateHasChanged);
+        }
+
+        var cachedCounts = await Workspace.GetCachedRoomCountsAsync();
+        rooms = await RoomCache.LoadStoredAsync(learnerId, cachedCounts);
+        selectedRoom = string.IsNullOrWhiteSpace(GroupId) ? null : roomChoices.FirstOrDefault(x => x.GroupId == GroupId);
+
+        var today = schedule?.Today ?? DateOnly.FromDateTime(DateTime.UtcNow);
+        selectedTags = SelectedTagsQuery?.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        weekStart = DateOnly.TryParse(WeekStartQuery, out var queryWeek)
+            ? DailyPracticeCalendar.MondayOf(queryWeek)
+            : DailyPracticeCalendar.MondayOf(today);
+        selectedDate = DateOnly.TryParse(SelectedDateQuery, out var queryDate) ? queryDate : today;
+        if (timeZoneLoaded && selectedRoom is not null) await LoadScheduleAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+
+        if (shouldFocusTagDialog)
+        {
+            shouldFocusTagDialog = false;
+            await tagDialog.FocusAsync();
+        }
+            module = await JS.InvokeAsync<IJSObjectReference>("import", "./Components/Pages/DailyPractice.razor.js");
+            timeZoneId = await module.InvokeAsync<string>("getTimeZoneId");
+            timeZoneLoaded = true;
+            if (selectedRoom is not null) await LoadScheduleAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task LoadScheduleAsync()
+    {
+        if (selectedRoom is null || !timeZoneLoaded) return;
+        var practiceRoom = selectedRoom;
+        var requestId = ++scheduleRequestId;
+        isLoading = true;
+        section = null;
+        scheduleMessage = null;
+        try
+        {
+            if (!string.Equals(metadataSyncRoom, practiceRoom.GroupId, StringComparison.Ordinal))
+            {
+                metadataSyncRoom = practiceRoom.GroupId;
+                var token = await AccountService.GetActiveCredentialAsync(learnerId);
+                if (!string.IsNullOrWhiteSpace(token))
+                {
+                    var tags = await TagService.GetTagsAsync(learnerId);
+                    var syncResult = await SyncService.SyncRoomAsync(learnerId, token, practiceRoom.GroupId, vocabularyTags: tags);
+                    if (syncResult.Status is "success" or "empty")
+                    {
+                        RoomCache.Invalidate(learnerId);
+                        var refreshedGroupId = practiceRoom.GroupId;
+                        rooms = await RoomCache.RefreshStoredAsync(learnerId, await Workspace.GetCachedRoomCountsAsync());
+                        selectedRoom = roomChoices.FirstOrDefault(x => x.GroupId == refreshedGroupId);
+                    }
+                }
+            }
+
+            schedule = await DailyService.GetScheduleAsync(learnerId, practiceRoom.GroupId, weekStart, selectedDate, timeZoneId, selectedTags: selectedTags);
+            if (requestId != scheduleRequestId) return;
+            selectedTags = schedule.SelectedTags?.ToArray();
+            weekStart = schedule.WeekStart;
+            selectedDate = schedule.SelectedDate;
+            var selectedDay = schedule.Days.Single(x => x.Date == selectedDate);
+            if (!selectedDay.IsFuture && selectedDay.HasSection)
+            {
+                var loadedSection = await DailyService.GetSectionAsync(learnerId, practiceRoom.GroupId, selectedDate, schedule.TimeZoneId, selectedTags: selectedTags);
+                if (requestId == scheduleRequestId) section = loadedSection;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            if (requestId == scheduleRequestId)
+            {
+                schedule = null;
+                section = null;
+                scheduleMessage = "Your selected tags are no longer available. Return to room choices and select a room again.";
+            }
+        }
+        finally
+        {
+            if (requestId == scheduleRequestId) isLoading = false;
+        }
+    }
+
+    private async Task SelectDayAsync(DateOnly date)
+    {
+        if (schedule is null || date > schedule.Today) return;
+        selectedDate = date;
+        await UpdateUrlAsync();
+    }
+
+    private async Task MoveWeek(int days)
+    {
+        weekStart = weekStart.AddDays(days);
+        selectedDate = selectedDate.AddDays(days);
+        await UpdateUrlAsync();
+    }
+
+    private async Task StartSelectedDayAsync()
+    {
+        if (selectedRoom is null || schedule is null || section is null || selectedDate > schedule.Today || isStarting) return;
+        isStarting = true;
+        try
+        {
+            var started = await DailyService.StartAsync(learnerId, selectedRoom.GroupId, selectedDate, schedule.TimeZoneId, selectedTags: selectedTags);
+            if (started is null) return;
+            var returnPath = RoomScheduleUrl(selectedRoom.GroupId, selectedDate, selectedTags);
+            var url = $"/typing?groupId={Uri.EscapeDataString(selectedRoom.GroupId)}&dailySessionId={started.SessionId}&dailyTimeZone={Uri.EscapeDataString(schedule.TimeZoneId)}&dailyReturn={Uri.EscapeDataString(returnPath)}";
+            Navigation.NavigateTo(url);
+        }
+        finally
+        {
+            isStarting = false;
+        }
+    }
+
+    private async Task ChooseRoomAsync(string groupId)
+    {
+        if (isStarting || !timeZoneLoaded) return;
+        var room = roomChoices.FirstOrDefault(x => string.Equals(x.GroupId, groupId, StringComparison.Ordinal));
+        if (room is null) return;
+
+        isStarting = true;
+        startingGroupId = groupId;
+        roomStartMessage = null;
+        try
+        {
+            var tags = await TagService.GetTagsAsync(learnerId);
+            if (tags.Count > 0)
+            {
+                pendingGroupId = groupId;
+                pendingRoomName = room.Name;
+                availableTagOptions = tags;
+                pendingSelectedTags = [.. tags];
+                tagChooserOpen = true;
+                shouldFocusTagDialog = true;
+                return;
+            }
+
+            await StartRoomAsync(room, null);
+        }
+        catch (InvalidOperationException)
+        {
+            // The learner's local date may have rolled over between resolving today and starting it.
+            var (currentDate, _) = Calendar.GetLocalToday(timeZoneId);
+            Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, currentDate, selectedTags));
+        }
+        catch
+        {
+            roomStartMessage = "Today's practice could not be started. Please try selecting the room again.";
+        }
+        finally
+        {
+            isStarting = false;
+            startingGroupId = null;
+        }
+    }
+
+    private async Task ConfirmTagSelectionAsync()
+    {
+        if (pendingGroupId is null || pendingSelectedTags.Count == 0 || isStarting) return;
+        var room = roomChoices.FirstOrDefault(x => string.Equals(x.GroupId, pendingGroupId, StringComparison.Ordinal));
+        if (room is null) return;
+
+        isStarting = true;
+        startingGroupId = room.GroupId;
+        roomStartMessage = null;
+        try
+        {
+            await StartRoomAsync(room, pendingSelectedTags.ToArray());
+            if (Navigation.Uri.Contains("/typing", StringComparison.Ordinal) || Navigation.Uri.Contains("groupId=", StringComparison.Ordinal))
+                tagChooserOpen = false;
+        }
+        catch
+        {
+            roomStartMessage = "Today's practice could not be started. Please try selecting the room again.";
+        }
+        finally
+        {
+            isStarting = false;
+            startingGroupId = null;
+        }
+    }
+
+    private async Task StartRoomAsync(HypothesisRoomDto room, IReadOnlyCollection<string>? tags)
+    {
+        var token = await AccountService.GetActiveCredentialAsync(learnerId);
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            var configuredTags = await TagService.GetTagsAsync(learnerId);
+            await SyncService.SyncRoomAsync(learnerId, token, room.GroupId, vocabularyTags: configuredTags);
+        }
+
+        var (today, resolvedTimeZoneId) = Calendar.GetLocalToday(timeZoneId);
+        var started = await DailyService.StartAsync(learnerId, room.GroupId, today, resolvedTimeZoneId, selectedTags: tags);
+        if (started is null)
+        {
+            Navigation.NavigateTo(RoomScheduleUrl(room.GroupId, today, tags));
+            return;
+        }
+
+        var returnPath = RoomScheduleUrl(room.GroupId, today, tags);
+        var url = $"/typing?groupId={Uri.EscapeDataString(room.GroupId)}&dailySessionId={started.SessionId}&dailyTimeZone={Uri.EscapeDataString(resolvedTimeZoneId)}&dailyReturn={Uri.EscapeDataString(returnPath)}";
+        Navigation.NavigateTo(url);
+    }
+
+    private void TogglePendingTag(string tag)
+    {
+        var existing = pendingSelectedTags.FindIndex(x => string.Equals(x, tag, StringComparison.OrdinalIgnoreCase));
+        if (existing >= 0) pendingSelectedTags.RemoveAt(existing);
+        else pendingSelectedTags.Add(tag);
+    }
+
+    private void SelectAllPendingTags()
+        => pendingSelectedTags = [.. availableTagOptions];
+
+    private void CancelTagSelection()
+    {
+        tagChooserOpen = false;
+        pendingGroupId = null;
+        pendingSelectedTags.Clear();
+        shouldFocusTagDialog = false;
+    }
+
+    private void HandleTagDialogKeydown(Microsoft.AspNetCore.Components.Web.KeyboardEventArgs args)
+    {
+        if (string.Equals(args.Key, "Escape", StringComparison.Ordinal))
+            CancelTagSelection();
+    }
+
+    private Task UpdateUrlAsync()
+    {
+        if (selectedRoom is null) return Task.CompletedTask;
+        var url = RoomScheduleUrl(selectedRoom.GroupId, selectedDate, selectedTags, weekStart);
+        Navigation.NavigateTo(url, replace: true);
+        return Task.CompletedTask;
+    }
+
+    private static string RoomUrl(string groupId) => $"/daily?groupId={Uri.EscapeDataString(groupId)}";
+    private static string RoomScheduleUrl(string groupId, DateOnly date, IReadOnlyCollection<string>? tags = null, DateOnly? weekOverride = null)
+    {
+        var weekStart = weekOverride ?? DailyPracticeCalendar.MondayOf(date);
+        var url = $"/daily?groupId={Uri.EscapeDataString(groupId)}&weekStart={weekStart:yyyy-MM-dd}&date={date:yyyy-MM-dd}";
+        if (tags is not null)
+            url += string.Concat(tags.Select(tag => $"&tag={Uri.EscapeDataString(tag)}"));
+        return url;
+    }
+    private static string WeekLabel(DateOnly monday) => $"{monday:MMM d} – {monday.AddDays(6):MMM d, yyyy}";
+    private static string DayLabel(DailyPracticeDayDto day)
+        => $"{day.Date:dddd, MMMM d}{(day.IsToday ? ", today" : "")}{(day.IsFuture ? ", unavailable until this date" : day.IsCompleted ? ", completed" : day.HasSection ? ", section available" : ", no section available")}";
+
+    public async ValueTask DisposeAsync()
+    {
+        if (module is not null)
+        {
+            try { await module.DisposeAsync(); }
+            catch (JSDisconnectedException) { }
+        }
+    }
+}

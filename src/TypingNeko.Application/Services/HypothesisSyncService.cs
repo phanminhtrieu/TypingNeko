@@ -11,11 +11,15 @@ namespace TypingNeko.Application.Services;
 
 public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiClient hypothesis)
 {
-    public async Task<RoomListResult> GetRoomsAsync(Guid learnerId, string? token, CancellationToken cancellationToken = default)
+    public async Task<RoomListResult> GetRoomsAsync(
+        Guid learnerId,
+        string? token,
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, int>? cachedActiveCounts = null)
     {
         if (string.IsNullOrWhiteSpace(token))
         {
-            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), false, false,
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken, cachedActiveCounts), false, false,
                 "Hypothesis is not connected. Saved rooms and vocabulary remain available.");
         }
 
@@ -56,7 +60,7 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
             learner.DisplayName = string.IsNullOrWhiteSpace(learner.DisplayName) ? "Learner" : learner.DisplayName;
 
             await db.SaveChangesAsync(cancellationToken);
-            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), true, true, null);
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken, cachedActiveCounts), true, true, null);
         }
         catch (OperationCanceledException)
         {
@@ -64,12 +68,12 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
         }
         catch (UnauthorizedAccessException)
         {
-            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), false, false,
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken, cachedActiveCounts), false, false,
                 "Hypothesis did not authenticate the configured account. Check the API token.");
         }
         catch (Exception)
         {
-            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken), false, false,
+            return new RoomListResult(await GetRoomDtosAsync(learnerId, cancellationToken, cachedActiveCounts), false, false,
                 "Hypothesis rooms could not be retrieved. Previously discovered rooms remain available.");
         }
     }
@@ -149,16 +153,24 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
             .Where(x => x.Tags.Any(tag => eligibleTags.Contains(tag.Trim())))
             .GroupBy(x => x.Id, StringComparer.Ordinal)
             .Select(x => x.First())
-            .Select(x => new
+            .Select(x =>
             {
-                x.Id,
-                Uri = x.Uri ?? string.Empty,
-                Highlight = x.Target
+                var quoteSelector = x.Target
                     .SelectMany(t => t.Selector)
-                    .Select(s => s.Exact)
-                    .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? x.Text,
-                x.Updated,
-                TagsJson = JsonSerializer.Serialize(x.Tags)
+                    .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s.Exact));
+                return new
+                {
+                    x.Id,
+                    Uri = x.Uri ?? string.Empty,
+                    Highlight = quoteSelector?.Exact ?? x.Text,
+                    CommentText = x.Text,
+                    AuthorId = x.User,
+                    SelectorPrefix = quoteSelector?.Prefix,
+                    SelectorSuffix = quoteSelector?.Suffix,
+                    x.Updated,
+                    x.Created,
+                    TagsJson = JsonSerializer.Serialize(x.Tags)
+                };
             })
             .Where(x => !string.IsNullOrWhiteSpace(x.Highlight))
             .ToList();
@@ -197,17 +209,33 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
                     GroupId = groupId,
                     Uri = candidate.Uri,
                     HighlightText = display,
+                    CommentText = string.IsNullOrWhiteSpace(candidate.CommentText) ? null : candidate.CommentText,
+                    AuthorId = string.IsNullOrWhiteSpace(candidate.AuthorId) ? null : candidate.AuthorId.Trim(),
+                    SelectorPrefix = candidate.SelectorPrefix,
+                    SelectorSuffix = candidate.SelectorSuffix,
                     TagsJson = candidate.TagsJson,
+                    CreatedAtUtc = candidate.Created,
                     UpdatedAtUtc = candidate.Updated ?? DateTimeOffset.UtcNow
                 });
             }
             else
             {
+                if (AnnotationContextCachePolicy.SourceChanged(
+                        annotation, candidate.Uri, display, candidate.SelectorPrefix, candidate.SelectorSuffix))
+                {
+                    AnnotationContextCachePolicy.Invalidate(annotation);
+                }
                 annotation.LearnerId = learnerId;
                 annotation.GroupId = groupId;
                 annotation.Uri = candidate.Uri;
                 annotation.HighlightText = display;
+                annotation.CommentText = string.IsNullOrWhiteSpace(candidate.CommentText) ? null : candidate.CommentText;
+                annotation.AuthorId = string.IsNullOrWhiteSpace(candidate.AuthorId) ? null : candidate.AuthorId.Trim();
+                annotation.SelectorPrefix = candidate.SelectorPrefix;
+                annotation.SelectorSuffix = candidate.SelectorSuffix;
                 annotation.TagsJson = candidate.TagsJson;
+                if (annotation.CreatedAtUtc is null && candidate.Created.HasValue)
+                    annotation.CreatedAtUtc = candidate.Created;
                 annotation.UpdatedAtUtc = candidate.Updated ?? annotation.UpdatedAtUtc;
                 annotation.LastObservedAtUtc = DateTimeOffset.UtcNow;
             }
@@ -264,8 +292,11 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
             roomEntity.Name);
     }
 
-    public async Task<IReadOnlyList<HypothesisRoomDto>> GetStoredRoomsAsync(Guid learnerId, CancellationToken cancellationToken = default)
-        => await GetRoomDtosAsync(learnerId, cancellationToken);
+    public async Task<IReadOnlyList<HypothesisRoomDto>> GetStoredRoomsAsync(
+        Guid learnerId,
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, int>? cachedActiveCounts = null)
+        => await GetRoomDtosAsync(learnerId, cancellationToken, cachedActiveCounts);
 
     private async Task<Learner> EnsureLearnerAsync(Guid learnerId, CancellationToken cancellationToken)
     {
@@ -288,22 +319,34 @@ public sealed class HypothesisSyncService(TypingNekoDbContext db, HypothesisApiC
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task<IReadOnlyList<HypothesisRoomDto>> GetRoomDtosAsync(Guid learnerId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<HypothesisRoomDto>> GetRoomDtosAsync(Guid learnerId, CancellationToken cancellationToken, IReadOnlyDictionary<string, int>? cachedActiveCounts = null)
     {
-        var rooms = await db.HypothesisRooms.AsNoTracking()
+        var roomEntities = await db.HypothesisRooms.AsNoTracking()
             .Where(x => x.LearnerId == learnerId && (x.IsMember || x.GroupId == HypothesisRoom.LegacyGroupId))
             .OrderBy(x => x.Name)
-            .Select(x => new HypothesisRoomDto(
-                x.GroupId,
-                x.Name,
-                x.GroupType,
-                x.IsMember,
-                db.VocabularyEntries.Count(v => v.LearnerId == learnerId && v.GroupId == x.GroupId && v.IsActive),
-                x.LastSyncStatus.ToString().ToLowerInvariant(),
-                x.LastSuccessfulSyncUtc,
-                x.LastSyncMessage))
             .ToListAsync(cancellationToken);
-        return rooms;
+
+        var result = new List<HypothesisRoomDto>(roomEntities.Count);
+        foreach (var room in roomEntities)
+        {
+            var count = cachedActiveCounts is not null && cachedActiveCounts.TryGetValue(room.GroupId, out var cachedCount)
+                ? cachedCount
+                : await db.VocabularyEntries.CountAsync(
+                    v => v.LearnerId == learnerId && v.GroupId == room.GroupId && v.IsActive,
+                    cancellationToken);
+
+            result.Add(new HypothesisRoomDto(
+                room.GroupId,
+                room.Name,
+                room.GroupType,
+                room.IsMember,
+                count,
+                room.LastSyncStatus.ToString().ToLowerInvariant(),
+                room.LastSuccessfulSyncUtc,
+                room.LastSyncMessage));
+        }
+
+        return result;
     }
 
     private static SyncResult Failed(string message, string? groupId, string? groupName = null)

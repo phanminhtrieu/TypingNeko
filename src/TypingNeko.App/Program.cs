@@ -5,11 +5,14 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.HttpsPolicy;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Npgsql;
 using TypingNeko.App.Authentication;
 using TypingNeko.App.Components;
+using TypingNeko.Application.Contracts;
 using TypingNeko.Application.Services;
 using TypingNeko.Domain.Entities;
 using TypingNeko.Infrastructure.Hypothesis;
@@ -17,9 +20,23 @@ using TypingNeko.Infrastructure.Persistence;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor |
+                               ForwardedHeaders.XForwardedProto |
+                               ForwardedHeaders.XForwardedHost;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
+builder.Services.Configure<HttpsRedirectionOptions>(options => options.HttpsPort = 443);
+
 var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
 var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
 var googleRedirectUri = builder.Configuration["Authentication:Google:RedirectUri"];
+var rememberedSignInLifetime = TimeSpan.FromDays(30);
+const string selectGoogleAccountCookieName = "TypingNeko.SelectGoogleAccount";
+const string selectGoogleAccountPropertyName = "TypingNeko.SelectGoogleAccount";
 var googleConfigured = !string.IsNullOrWhiteSpace(googleClientId) &&
                        !string.IsNullOrWhiteSpace(googleClientSecret);
 
@@ -51,7 +68,8 @@ authenticationBuilder.AddCookie(CookieAuthenticationDefaults.AuthenticationSchem
     options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
         ? CookieSecurePolicy.SameAsRequest
         : CookieSecurePolicy.Always;
-    options.SlidingExpiration = true;
+    options.ExpireTimeSpan = rememberedSignInLifetime;
+    options.SlidingExpiration = false;
     options.LoginPath = "/auth/login";
 });
 
@@ -64,6 +82,7 @@ if (googleConfigured)
         options.ClientSecret = googleClientSecret!;
         options.CallbackPath = "/signin-oidc";
         options.ResponseType = OpenIdConnectResponseType.Code;
+        options.ResponseMode = OpenIdConnectResponseMode.Query;
         options.UsePkce = true;
         options.SaveTokens = false;
         options.MapInboundClaims = false;
@@ -74,6 +93,12 @@ if (googleConfigured)
         options.TokenValidationParameters.NameClaimType = "name";
         options.Events.OnRedirectToIdentityProvider = context =>
         {
+            if (context.Properties.Items.TryGetValue(selectGoogleAccountPropertyName, out var selectAccount) &&
+                string.Equals(selectAccount, "true", StringComparison.Ordinal))
+            {
+                context.ProtocolMessage.Prompt = "select_account";
+            }
+
             if (!string.IsNullOrWhiteSpace(googleRedirectUri))
             {
                 context.ProtocolMessage.RedirectUri = googleRedirectUri;
@@ -81,14 +106,37 @@ if (googleConfigured)
 
             return Task.CompletedTask;
         };
-        options.Events.OnTokenValidated = context =>
+        options.Events.OnTokenValidated = async context =>
         {
-            if (string.IsNullOrWhiteSpace(context.Principal?.FindFirst("sub")?.Value))
+            var subject = context.Principal?.FindFirst("sub")?.Value;
+            if (string.IsNullOrWhiteSpace(subject))
             {
                 context.Fail("Google did not provide a stable account subject.");
+                return;
             }
 
-            return Task.CompletedTask;
+            var workspaces = context.HttpContext.RequestServices.GetRequiredService<GoogleWorkspaceService>();
+            var counts = context.HttpContext.RequestServices.GetRequiredService<VocabularyCountService>();
+            var countOptions = context.HttpContext.RequestServices.GetRequiredService<Microsoft.Extensions.Options.IOptions<RoomCountCookieOptions>>().Value;
+            var email = context.Principal?.FindFirst("email")?.Value;
+            var emailVerified = string.Equals(context.Principal?.FindFirst("email_verified")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+            var workspace = await workspaces.GetOrCreateAsync(subject, email, emailVerified, context.HttpContext.RequestServices.GetRequiredService<IConfiguration>()["Google:LegacyDataOwnerEmail"]);
+
+            if (context.Principal?.Identity is ClaimsIdentity identity)
+            {
+                identity.AddClaim(new Claim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString()));
+                var activeCounts = await counts.GetAllActiveCountsAsync(workspace.Id);
+                try
+                {
+                    var encoded = new RoomVocabularyCountSnapshot(countOptions.Version, activeCounts)
+                        .Encode(countOptions.MaximumProtectedCookieBytes);
+                    identity.AddClaim(new Claim(RoomVocabularyCountSnapshot.ClaimType, encoded));
+                }
+                catch (InvalidOperationException)
+                {
+                    // Oversized snapshots are intentionally omitted and resolved from authoritative storage.
+                }
+            }
         };
         options.Events.OnRemoteFailure = context =>
         {
@@ -171,15 +219,33 @@ builder.Services.AddHttpClient<HypothesisApiClient>(client =>
     client.BaseAddress = new Uri("https://hypothes.is/api/");
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+builder.Services.AddSingleton<SourceSentenceExtractor>();
+builder.Services.AddHttpClient<ISourcePageProvider, SourcePageProvider>(client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+}).ConfigurePrimaryHttpMessageHandler(SafeSourceHttpHandler.Create);
 builder.Services.AddScoped<GoogleWorkspaceService>();
 builder.Services.AddScoped<CurrentWorkspaceAccessor>();
 builder.Services.AddScoped<HypothesisAccountService>();
 builder.Services.AddScoped<VocabularyTagService>();
 builder.Services.AddTransient<IClaimsTransformation, GoogleWorkspaceClaimsTransformation>();
 builder.Services.AddScoped<HypothesisSyncService>();
+builder.Services.AddScoped<VocabularyContextService>();
+builder.Services.AddScoped<AnnotationCommentService>();
 builder.Services.AddScoped<VocabularyService>();
+builder.Services.AddScoped<VocabularyCountService>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<DailyPracticeCalendar>();
+builder.Services.AddScoped<DailyPracticeService>();
 builder.Services.AddScoped<PracticeSessionService>();
 builder.Services.AddScoped<PracticeProgressService>();
+builder.Services.AddScoped<RoomVocabularyCountTicketRefresher>();
+builder.Services.AddScoped<TypingNeko.App.Services.RoomListCacheService>();
+
+builder.Services.Configure<RoomCountCookieOptions>(
+    builder.Configuration.GetSection(RoomCountCookieOptions.SectionName));
+
+builder.Services.AddMemoryCache();
 
 var app = builder.Build();
 
@@ -223,6 +289,7 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -231,34 +298,79 @@ app.MapStaticAssets().AllowAnonymous();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
-app.MapGet("/auth/login", async (HttpContext httpContext, GoogleWorkspaceService workspaces, IConfiguration config, string? returnUrl) =>
+app.MapGet("/auth/login", async (HttpContext httpContext, GoogleWorkspaceService workspaces, VocabularyCountService countService, Microsoft.Extensions.Options.IOptions<RoomCountCookieOptions> countOptions, IConfiguration config, string? returnUrl) =>
 {
     if (app.Environment.IsDevelopment() && !googleConfigured)
     {
         var subject = "development-google-subject";
         var email = "local@typingneko.test";
         var workspace = await workspaces.GetOrCreateAsync(subject, email, true, config["Google:LegacyDataOwnerEmail"]);
-        var claims = new[]
+        var claims = new List<Claim>
         {
-            new Claim("sub", subject),
-            new Claim("email", email),
-            new Claim("email_verified", "true"),
-            new Claim(ClaimTypes.Name, "Local Developer"),
-            new Claim(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
+            new("sub", subject),
+            new("email", email),
+            new("email_verified", "true"),
+            new(ClaimTypes.Name, "Local Developer"),
+            new(GoogleWorkspaceClaimsTransformation.WorkspaceIdClaim, workspace.Id.ToString())
         };
+        var activeCounts = await countService.GetAllActiveCountsAsync(workspace.Id);
+        try
+        {
+            var encoded = new RoomVocabularyCountSnapshot(countOptions.Value.Version, activeCounts)
+                .Encode(countOptions.Value.MaximumProtectedCookieBytes);
+            claims.Add(new Claim(RoomVocabularyCountSnapshot.ClaimType, encoded));
+        }
+        catch (InvalidOperationException)
+        {
+            // Oversized snapshots are omitted and resolved authoritatively.
+        }
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
-        await httpContext.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, principal);
+        await httpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            principal,
+            new AuthenticationProperties
+            {
+                IsPersistent = true
+            });
         return Results.Redirect(SafeReturnUrl(returnUrl));
     }
 
-    var properties = new AuthenticationProperties { RedirectUri = SafeReturnUrl(returnUrl) };
+    var selectAccount = httpContext.Request.Cookies.ContainsKey(selectGoogleAccountCookieName);
+    if (selectAccount)
+    {
+        httpContext.Response.Cookies.Delete(selectGoogleAccountCookieName, new CookieOptions
+        {
+            Path = "/auth/login"
+        });
+    }
+
+    var properties = new AuthenticationProperties
+    {
+        RedirectUri = SafeReturnUrl(returnUrl),
+        IsPersistent = true
+    };
+    if (selectAccount)
+    {
+        properties.Items[selectGoogleAccountPropertyName] = "true";
+    }
+
     return Results.Challenge(properties, [OpenIdConnectDefaults.AuthenticationScheme]);
 }).AllowAnonymous();
 
-app.MapPost("/auth/logout", () =>
-    Results.SignOut(
-        new AuthenticationProperties { RedirectUri = "/" },
-        [CookieAuthenticationDefaults.AuthenticationScheme]));
+app.MapPost("/auth/logout", async (HttpContext httpContext) =>
+{
+    await httpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+    httpContext.Response.Cookies.Append(selectGoogleAccountCookieName, "1", new CookieOptions
+    {
+        HttpOnly = true,
+        IsEssential = true,
+        SameSite = SameSiteMode.Lax,
+        Secure = !app.Environment.IsDevelopment() || httpContext.Request.IsHttps,
+        MaxAge = TimeSpan.FromDays(30),
+        Path = "/auth/login"
+    });
+    return Results.Redirect("/");
+});
 
 app.MapGet("/api/hypothesis/connection", async (ClaimsPrincipal user, HypothesisAccountService accounts) =>
     Results.Ok(await accounts.GetStatusAsync(GetWorkspaceId(user))))
@@ -335,31 +447,81 @@ app.MapDelete("/api/vocabulary-tags/{index:int}", async Task<IResult> (int index
 })
     .RequireAuthorization();
 
-app.MapGet("/api/hypothesis/rooms", async (ClaimsPrincipal user, HypothesisSyncService sync, HypothesisAccountService accounts) =>
+app.MapGet("/api/hypothesis/rooms", async (
+    ClaimsPrincipal user,
+    HypothesisSyncService sync,
+    HypothesisAccountService accounts,
+    Microsoft.Extensions.Options.IOptions<RoomCountCookieOptions> countOptions) =>
 {
+    var learnerId = GetWorkspaceId(user);
+    IReadOnlyDictionary<string, int>? cachedCounts = null;
+    var claim = user.FindFirst(RoomVocabularyCountSnapshot.ClaimType)?.Value;
+    if (RoomVocabularyCountSnapshot.TryDecode(claim, countOptions.Value.Version, out var snapshot) && snapshot is not null)
+        cachedCounts = snapshot.Counts;
+
     var result = await sync.GetRoomsAsync(
-        GetWorkspaceId(user),
-        await accounts.GetActiveCredentialAsync(GetWorkspaceId(user)));
+        learnerId,
+        await accounts.GetActiveCredentialAsync(learnerId),
+        cachedActiveCounts: cachedCounts);
     return Results.Ok(result);
 }).RequireAuthorization();
 
-app.MapPost("/api/hypothesis/rooms/{groupId}/sync", async (string groupId, ClaimsPrincipal user, HypothesisSyncService sync, HypothesisAccountService accounts) =>
+app.MapPost("/api/hypothesis/rooms/{groupId}/sync", async (
+    HttpContext httpContext,
+    ClaimsPrincipal user,
+    string groupId,
+    HypothesisSyncService sync,
+    HypothesisAccountService accounts,
+    VocabularyCountService counts,
+    RoomVocabularyCountTicketRefresher refresher) =>
 {
+    var learnerId = GetWorkspaceId(user);
     var result = await sync.SyncRoomAsync(
-        GetWorkspaceId(user),
-        await accounts.GetActiveCredentialAsync(GetWorkspaceId(user)),
+        learnerId,
+        await accounts.GetActiveCredentialAsync(learnerId),
         groupId);
-    return result.Status == "failed" ? Results.Json(result, statusCode: 502) : Results.Ok(result);
+
+    if (result.Status is "success" or "empty")
+    {
+        var roomCounts = await counts.GetAllActiveCountsAsync(learnerId);
+        await refresher.RefreshAsync(httpContext, user, roomCounts);
+    }
+
+    var activeCount = result.Status is "success" or "empty"
+        ? await counts.GetActiveCountAsync(learnerId, groupId)
+        : (int?)null;
+    return result.Status == "failed"
+        ? Results.Json(result, statusCode: 502)
+        : Results.Ok(new { result, activeCount });
 }).RequireAuthorization();
 
 app.MapGet("/api/vocabulary", async (ClaimsPrincipal user, string groupId, string? query, bool activeOnly, VocabularyService service) =>
     Results.Ok(await service.SearchAsync(GetWorkspaceId(user), groupId, query, activeOnly)))
     .RequireAuthorization();
 
-app.MapPatch("/api/vocabulary/{id:guid}", async (Guid id, ClaimsPrincipal user, string groupId, bool? isActive, bool? isPhraseConfirmed, VocabularyService service) =>
+app.MapPatch("/api/vocabulary/{id:guid}", async (
+    HttpContext httpContext,
+    ClaimsPrincipal user,
+    Guid id,
+    string groupId,
+    bool? isActive,
+    bool? isPhraseConfirmed,
+    VocabularyService service,
+    VocabularyCountService counts,
+    RoomVocabularyCountTicketRefresher refresher) =>
 {
-    await service.UpdateAsync(GetWorkspaceId(user), groupId, id, isActive, isPhraseConfirmed);
-    return Results.NoContent();
+    var learnerId = GetWorkspaceId(user);
+    await service.UpdateAsync(learnerId, groupId, id, isActive, isPhraseConfirmed);
+
+    var activeCount = (int?)null;
+    if (isActive is not null)
+    {
+        var roomCounts = await counts.GetAllActiveCountsAsync(learnerId);
+        await refresher.RefreshAsync(httpContext, user, roomCounts);
+        activeCount = roomCounts.TryGetValue(groupId, out var count) ? count : 0;
+    }
+
+    return Results.Ok(new { activeCount });
 }).RequireAuthorization();
 
 app.Run();

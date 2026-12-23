@@ -78,3 +78,36 @@ public sealed class VocabularyTests
         Assert.Single(await service.SearchAsync(learnerId, "room-b"));
     }
 }
+
+public sealed class RoomVocabularyCountTests
+{
+    [Fact]
+    public async Task ActiveCounts_AreScopedByLearnerAndRoom()
+    {
+        var options = new DbContextOptionsBuilder<TypingNekoDbContext>()
+            .UseSqlite("Data Source=:memory:")
+            .Options;
+
+        await using var db = new TypingNekoDbContext(options);
+        await db.Database.OpenConnectionAsync();
+        await db.Database.EnsureCreatedAsync();
+
+        var learnerA = Guid.NewGuid();
+        var learnerB = Guid.NewGuid();
+        db.VocabularyEntries.AddRange(
+            new VocabularyEntry { LearnerId = learnerA, GroupId = "room-a", DisplayText = "one", NormalizedText = "one", IsActive = true },
+            new VocabularyEntry { LearnerId = learnerA, GroupId = "room-a", DisplayText = "two", NormalizedText = "two", IsActive = false },
+            new VocabularyEntry { LearnerId = learnerA, GroupId = "room-b", DisplayText = "three", NormalizedText = "three", IsActive = true },
+            new VocabularyEntry { LearnerId = learnerB, GroupId = "room-a", DisplayText = "four", NormalizedText = "four", IsActive = true });
+        await db.SaveChangesAsync();
+
+        var service = new VocabularyCountService(db);
+        Assert.Equal(1, await service.GetActiveCountAsync(learnerA, "room-a"));
+        Assert.Equal(1, await service.GetActiveCountAsync(learnerA, "room-b"));
+
+        var counts = await service.GetAllActiveCountsAsync(learnerA);
+        Assert.False(counts.ContainsKey("room-b") == false && counts.ContainsKey("room-a") == false);
+        Assert.Equal(1, counts["room-a"]);
+        Assert.Equal(1, counts["room-b"]);
+    }
+}

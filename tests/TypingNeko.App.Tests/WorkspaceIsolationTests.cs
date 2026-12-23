@@ -57,7 +57,11 @@ public sealed class WorkspaceIsolationTests
         client.DefaultRequestHeaders.Add(TestAuthenticationHandler.UserHeader, subject);
         client.DefaultRequestHeaders.Add(TestAuthenticationHandler.EmailHeader, email);
         var response = await client.GetAsync("/api/hypothesis/rooms");
-        response.EnsureSuccessStatusCode();
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            throw new InvalidOperationException($"Rooms endpoint failed {(int)response.StatusCode}: {body}");
+        }
 
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<TypingNekoDbContext>();

@@ -14,3 +14,7 @@ packages/
 **/Data/DataProtectionKeys/
 *.pfx
 *.p12
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp

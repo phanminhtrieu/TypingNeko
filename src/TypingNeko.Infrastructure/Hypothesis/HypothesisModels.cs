@@ -36,10 +36,14 @@ public sealed class HypothesisAnnotationResponse
     public string? Text { get; set; }
     [JsonPropertyName("tags")]
     public List<string> Tags { get; set; } = [];
+    [JsonPropertyName("created")]
+    public DateTimeOffset? Created { get; set; }
     [JsonPropertyName("updated")]
     public DateTimeOffset? Updated { get; set; }
     [JsonPropertyName("target")]
     public List<HypothesisTarget> Target { get; set; } = [];
+    [JsonPropertyName("user")]
+    public string? User { get; set; }
 }
 
 public sealed class HypothesisTarget
@@ -54,4 +58,8 @@ public sealed class HypothesisSelector
     public string? Type { get; set; }
     [JsonPropertyName("exact")]
     public string? Exact { get; set; }
+    [JsonPropertyName("prefix")]
+    public string? Prefix { get; set; }
+    [JsonPropertyName("suffix")]
+    public string? Suffix { get; set; }
 }

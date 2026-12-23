@@ -17,6 +17,8 @@ Create a Google OAuth client for a web application and register the production H
 
 Any Google account can create a private TypingNeko workspace. Each workspace owns its Hypothesis connection, tags, rooms, vocabulary, and practice history.
 
+After sign-in, TypingNeko keeps its own protected, HTTP-only authentication cookie for up to 30 days. The expiration is fixed and is not extended by activity; ordinary inactivity does not require a new sign-in before that limit. Signing out ends the local TypingNeko session, and the next Google sign-in presents Google's account chooser so another account can be selected. Signing out of TypingNeko does not sign the browser out of Google or remove workspace data. Browser profile/session storage is not used as authentication authority, and TypingNeko does not retain Google access or refresh tokens.
+
 ### Preserve existing local data
 
 Before exposing a database that already contains the legacy single-user workspace, set `Google:LegacyDataOwnerEmail` to that owner's Google email. Sign in with the matching verified Google account once to bind the legacy workspace to its stable Google identity, then remove the setting. Do not leave this bootstrap value configured after ownership binding. If it is not configured, existing legacy data remains inaccessible rather than being assigned to the first public sign-in.
@@ -37,7 +39,7 @@ dotnet test TypingNeko.slnx
 
 ## Data
 
-The app stores local-development data in `src/TypingNeko.App/Data/typingneko.db`; deployed instances can use PostgreSQL. Hypothesis credentials are stored per workspace as protected values. Production deployments must mount a durable, access-restricted directory and set `DataProtection:KeysPath` to it, plus provide `DataProtection:CertificatePath` and `DataProtection:CertificatePassword` so key-ring files are encrypted at rest. The certificate file must be provisioned through deployment secrets or a secret mount, not committed to the repository. Losing the key ring requires affected users to reconnect their Hypothesis accounts.
+The app stores local-development data in `src/TypingNeko.App/Data/typingneko.db`; deployed instances can use PostgreSQL. Hypothesis credentials are stored per workspace as protected values. Production deployments must mount a durable, access-restricted directory and set `DataProtection:KeysPath` to it, plus provide `DataProtection:CertificatePath` and `DataProtection:CertificatePassword` so key-ring files are encrypted at rest. The certificate file must be provisioned through deployment secrets or a secret mount, not committed to the repository. Losing or changing the key ring invalidates existing authentication cookies and requires users to sign in again; it also requires affected users to reconnect their Hypothesis accounts.
 
 ## Deploy with Neon
 
