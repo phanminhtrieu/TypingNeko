@@ -94,7 +94,12 @@ public sealed class PracticeSessionService(TypingNekoDbContext db)
         var session = await db.PracticeSessions.SingleOrDefaultAsync(x => x.Id == sessionId && x.LearnerId == learnerId)
             ?? throw new InvalidOperationException("Practice session was not found.");
         if (session.Status != SessionStatus.Active)
+        {
+            if (session.Status == SessionStatus.Completed)
+                return new SessionResultDto(session.Id, session.WordsAttempted, session.WordsCompleted, session.AccuracyPercent, session.ElapsedMilliseconds);
+
             throw new InvalidOperationException("Practice session is no longer active.");
+        }
 
         if (session.DailyPracticeAssignmentId is Guid assignmentId)
         {

@@ -409,4 +409,28 @@ public sealed class DailyPracticeTests
     {
         public override DateTimeOffset GetUtcNow() => now;
     }
+
+    [Fact]
+    public async Task DailySession_RepeatedSuccessfulRetryAttemptDoesNotIncreaseDistinctWordCounts()
+    {
+        await using var db = await CreateDatabaseAsync();
+        var learnerId = Guid.NewGuid();
+        var entry = NewEntry(learnerId, "room-a", "resilience");
+        db.VocabularyEntries.Add(entry);
+        await db.SaveChangesAsync();
+
+        var daily = NewService(db);
+        var started = await daily.StartAsync(learnerId, "room-a", new DateOnly(2026, 12, 20), "UTC");
+        Assert.NotNull(started);
+        var practice = new PracticeSessionService(db);
+        var word = Assert.Single(started.Words);
+
+        await practice.SubmitAttemptAsync(started.SessionId, learnerId, word.Id, word.DisplayText);
+        await practice.SubmitAttemptAsync(started.SessionId, learnerId, word.Id, word.DisplayText);
+        var completed = await practice.CompleteAsync(started.SessionId, learnerId);
+
+        Assert.Equal(1, completed.WordsAttempted);
+        Assert.Equal(1, completed.WordsCompleted);
+        Assert.Equal(2, await db.PracticeAttempts.CountAsync(x => x.SessionId == started.SessionId && x.Completed));
+    }
 }

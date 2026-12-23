@@ -564,6 +564,7 @@ kbd { border: 1px solid #4b4943; border-radius: 5px; padding: 2px 5px; color: #a
     .typing-shell { inset-inline: 0; width: 100%; min-height: calc(100dvh - 70px); gap: 20px; padding-inline: 4vw; }
     .typing-toolbar { align-items: flex-end; }
     .mode-label { display: none; }
+    .mode-label.retry-round-progress { display: block; position: absolute; top: 76px; right: 5vw; color: #d9a35f; font-size: .72rem; }
     .word-options { margin-right: auto; }
     .word-stream { min-height: 300px; font-size: 1.45rem; line-height: 1.8; }
     .typing-footer { justify-content: space-between; }
@@ -691,6 +692,103 @@ a.fallback-card:focus-visible {
 
 .fallback-card { white-space: normal; }
 .context-continue-hint { display: block; margin-top: 24px; }
+
+.typing-shell:has(.retry-decision:not([hidden])) { z-index: 1000; }
+.retry-decision {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 22px;
+    padding: 16px;
+    background: rgba(15, 16, 15, .34);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: #d5d1c7;
+}
+.retry-decision[hidden] { display: none; }
+.retry-decision-title,
+.retry-decision-hint { width: min(440px, calc(100vw - 32px)); text-align: center; }
+.retry-decision-content {
+    width: min(440px, calc(100vw - 32px));
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 20px;
+    text-align: center;
+}
+.retry-decision-title { margin: 0; color: #d5d1c7; font-size: .88rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
+.retry-choice-grid {
+    width: min(440px, calc(100vw - 32px));
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+.retry-choice {
+    position: relative;
+    width: 100%;
+    min-height: 64px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid #3a3d3b;
+    border-bottom-width: 3px;
+    border-radius: 9px;
+    background: #1b1d1d;
+    color: #aaa69c;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+.retry-choice:hover { border-color: #695238; color: #e6e1d5; }
+.retry-choice:focus-visible,
+.retry-confirm:focus-visible { outline: 2px solid #d9a35f; outline-offset: 3px; }
+.retry-choice.is-selected { border-color: #d9a35f; background: #29251f; color: #f0e8d8; }
+.retry-choice-next.is-selected { border-color: #78c991; background: #1d2921; }
+.retry-choice-arrow { color: #d9a35f; font: 700 1.4rem/1 'SFMono-Regular', Consolas, monospace; }
+.retry-choice-next .retry-choice-arrow { color: #78c991; }
+.retry-choice-copy { display: grid; gap: 3px; }
+.retry-choice-copy strong { color: #e6e1d5; font-size: .92rem; }
+.retry-choice-copy small { color: #8d897f; font-size: .72rem; }
+.retry-choice-hotkey {
+    position: absolute;
+    bottom: 6px;
+    padding: 1px 5px;
+    border-color: #4b4943;
+    color: #8d897f;
+    background: #201f1c;
+    font-size: .62rem;
+    line-height: 1.3;
+}
+.retry-choice-hotkey-left { left: 7px; }
+.retry-choice-hotkey-right { right: 7px; }
+.retry-decision-hint { margin: 0; color: #aaa69c; font-size: .76rem; line-height: 1.45; }
+.retry-confirm {
+    align-self: center;
+    min-width: 130px;
+    padding: 9px 18px;
+    border: 1px solid #a87b42;
+    border-radius: 7px;
+    background: #d9a35f;
+    color: #1b1d1d;
+    cursor: pointer;
+    font: 700 .78rem 'DM Sans', sans-serif;
+}
+.retry-confirm[hidden] { display: none; }
+.retry-confirm:hover { background: #e4b575; }
+
+@media (max-width: 760px) {
+    .retry-decision { gap: 18px; }
+    .retry-decision-content { gap: 16px; }
+    .retry-choice { min-height: 68px; gap: 8px; padding: 9px 10px; }
+    .retry-confirm { min-width: 0; width: 100%; }
+}
+
+.context-hint:has(.context-continue-hint) { white-space: normal; }
 
 .fallback-loading {
     justify-items: center;

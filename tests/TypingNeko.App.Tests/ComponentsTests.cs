@@ -181,6 +181,30 @@ public sealed class ComponentsTests
         Assert.Contains("No highlights with your configured tags", cut.Markup, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void RetryDecision_RendersAccessibleChoicesAndSeparateConfirmActions()
+    {
+        using var context = new BunitContext();
+        var cut = context.Render<RetryDecision>();
+
+        var decision = cut.Find("[data-role='retry-decision']");
+        Assert.NotNull(decision.GetAttribute("hidden"));
+        Assert.Equal("Did you understand this word?", decision.GetAttribute("aria-label"));
+        Assert.Equal("dialog", decision.GetAttribute("role"));
+        Assert.Equal("true", decision.GetAttribute("aria-modal"));
+        Assert.Equal(new[] { "retry", "not-retry" },
+            cut.FindAll("[data-role='retry-choice']").Select(button => button.GetAttribute("data-choice")).ToArray());
+        Assert.Equal("false", cut.Find("[data-choice='retry']").GetAttribute("aria-pressed"));
+        Assert.Equal("true", cut.Find("[data-choice='not-retry']").GetAttribute("aria-pressed"));
+        Assert.Equal("Continue", Assert.Single(cut.FindAll("[data-role='retry-confirm']")).TextContent);
+        Assert.Contains("Not retry is selected", cut.Markup, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("J, →, or Space to confirm", cut.Markup, StringComparison.Ordinal);
+        Assert.Contains("←", cut.Markup, StringComparison.Ordinal);
+        Assert.Contains("→", cut.Markup, StringComparison.Ordinal);
+        Assert.Equal("F", cut.Find(".retry-choice-hotkey-left").TextContent);
+        Assert.Equal("J", cut.Find(".retry-choice-hotkey-right").TextContent);
+    }
+
     private sealed class RoomListHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)

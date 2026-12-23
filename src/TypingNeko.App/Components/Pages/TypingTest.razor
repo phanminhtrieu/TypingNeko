@@ -113,6 +113,7 @@
                 <div class="context-hint" data-role="context-hint" aria-live="polite"></div>
                 <div class="context-preload-status" role="status" data-role="context-preload-status" hidden="@contextsReady">Loading saved context before typing…</div>
                 <div class="fallback-context" data-role="fallback-context" hidden aria-live="polite"></div>
+                <RetryDecision />
             </section>
             <WordTrace @key="sessionId" Words="testWords" CurrentIndex="0" SessionId="@(sessionId ?? Guid.Empty)" />
         </div>
@@ -359,7 +360,7 @@
         await dbLock.WaitAsync();
         try
         {
-            if (disposed || sessionId != targetSessionId) return;
+            if (disposed || sessionId != targetSessionId || sessionResult is not null) return;
             finalWpm = wpm;
             sessionResult = await PracticeService.CompleteAsync(targetSessionId, LearnerId);
             shouldFocus = true;

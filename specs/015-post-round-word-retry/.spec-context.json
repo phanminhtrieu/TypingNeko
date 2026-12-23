@@ -1,0 +1,37 @@
+{
+  "workflow": "speckit",
+  "specName": "015-post-round-word-retry",
+  "branch": "015-post-round-word-retry",
+  "selectedAt": "2026-12-23T06:17:21.668Z",
+  "currentStep": "specify",
+  "status": "draft",
+  "history": [],
+  "telemetryInstanceId": "5e9c0541-227d-44ba-987d-48f65314cd62",
+  "reviewComments": [
+    {
+      "id": "ref-1798006830588-9ttjk",
+      "doc": "spec",
+      "anchor": {
+        "heading": null,
+        "blockText": "**Input**: User description: \"I want to retry the not understand word after finish a round. The flow is type -> finish -> show the context + decide to put this word to retry/not retry list. Can use the key arrow \\\"<-\\\" and \\\"->\\\" in the key board. Have to press two time - first time is select, second time is confirm. The supplied two-option design is a visual reference; align it with the existing TypingNeko system design.\"\r",
+        "line": 9
+      },
+      "comment": "After we have the retry list (at least 1 word), so after the raw round finish -> start the retry list also. When no one more word in the retry list -> that round can be finish",
+      "status": "applied",
+      "createdAt": "2026-12-23T06:20:30.591Z"
+    },
+    {
+      "id": "ref-1798007056547-ucvjp",
+      "doc": "spec",
+      "anchor": {
+        "heading": null,
+        "blockText": "**Input**: User description: \"I want to retry the not understand word after finish a round. The flow is type -> finish -> show the context + decide to put this word to retry/not retry list. Can use the key arrow \\\"<-\\\" and \\\"->\\\" in the key board. Have to press two time - first time is select, second time is confirm. The supplied two-option design is a visual reference; align it with the existing TypingNeko system design.\"\r",
+        "line": 9
+      },
+      "comment": "after finish a round -> start the retry list -> if no more words on retry list -> can finish",
+      "status": "applied",
+      "createdAt": "2026-12-23T06:24:16.539Z"
+    }
+  ],
+  "assistant": "copilot"
+}

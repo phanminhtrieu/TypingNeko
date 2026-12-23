@@ -1,4 +1,14 @@
 import { isPracticeInputEnabled, preloadReusableContexts } from "../../js/TypingContextPreload.mjs";
+import {
+    advanceTypingRound,
+    createTypingRoundState,
+    currentTargetIndex,
+    confirmSelectedChoice,
+    getDecisionChoiceForKey,
+    selectChoice,
+    selectOrConfirmChoice,
+    showTypingDecision
+} from "../../js/TypingRoundState.mjs";
 
 let completionKeyHandler;
 let activeSession = null;
@@ -44,6 +54,7 @@ export async function startPracticeSession(dotNetReference, typingArea, sessionI
     const modeLabelEl = shell?.querySelector('[data-role="mode-label"]') ?? null;
     const wpmEl = shell?.querySelector('[data-role="wpm-value"]') ?? null;
     const contextHintEl = typingArea.querySelector('[data-role="context-hint"]') ?? null;
+    const decisionEl = typingArea.querySelector('[data-role="retry-decision"]') ?? null;
     const traceEl = shell?.querySelector('[data-role="word-trace"]') ?? null;
     const hintEl = contextHintEl;
     const fallbackEl = typingArea.querySelector('[data-role="fallback-context"]') ?? null;
@@ -61,6 +72,8 @@ export async function startPracticeSession(dotNetReference, typingArea, sessionI
         fallbackEl,
         sessionId,
         words,
+        roundState: createTypingRoundState(words.length),
+        decisionEl,
         currentIndex: 0,
         completedCount: 0,
         lastSubmittedIndex: null,
@@ -89,6 +102,8 @@ export async function startPracticeSession(dotNetReference, typingArea, sessionI
         resizeHandler: null,
         traceClickHandler: null,
         traceKeyDownHandler: null,
+        decisionClickHandler: null,
+        decisionKeyDownHandler: null,
         pointerDown: false,
         wheelDelta: 0,
         traceDragMoved: false,
@@ -107,6 +122,10 @@ export async function startPracticeSession(dotNetReference, typingArea, sessionI
     traceEl?.addEventListener("click", session.traceClickHandler);
     session.traceKeyDownHandler = (event) => handleTraceKeyDown(session, event);
     traceEl?.addEventListener("keydown", session.traceKeyDownHandler);
+    session.decisionClickHandler = (event) => handleDecisionClick(session, event);
+    typingArea.addEventListener("click", session.decisionClickHandler);
+    session.decisionKeyDownHandler = (event) => handleDecisionTab(session, event);
+    document.addEventListener("keydown", session.decisionKeyDownHandler, true);
     session.tracePointerDownHandler = (event) => handleTracePointerDown(session, event);
     session.tracePointerMoveHandler = (event) => handleTracePointerMove(session, event);
     session.tracePointerUpHandler = (event) => handleTracePointerUp(session, event);
@@ -145,6 +164,12 @@ export function disposePracticeSession() {
     if (activeSession.typingArea && activeSession.keyDownHandler) {
         activeSession.typingArea.removeEventListener("keydown", activeSession.keyDownHandler);
     }
+    if (activeSession.typingArea && activeSession.decisionClickHandler) {
+        activeSession.typingArea.removeEventListener("click", activeSession.decisionClickHandler);
+    }
+    if (activeSession.decisionKeyDownHandler) {
+        document.removeEventListener("keydown", activeSession.decisionKeyDownHandler, true);
+    }
     if (activeSession.resizeHandler) {
         window.removeEventListener("resize", activeSession.resizeHandler);
     }
@@ -175,22 +200,47 @@ function handleTypingKeyDown(session, event) {
         return;
     }
 
-    const interactiveTarget = event.target instanceof Element
-        ? event.target.closest("a, button, input, textarea, select, [role='link']")
-        : null;
-    if (interactiveTarget) return;
-
-    if (event.key === "Tab") {
+    if (session.state === "context-visible" && session.roundState.round === "initial"
+        && !session.retryMode && session.roundState.decisionVisible && event.key === " ") {
         event.preventDefault();
-        if (!event.repeat) {
-            session.traceEl?.focus({ preventScroll: true });
-        }
+        if (event.repeat) return;
+        const result = confirmSelectedChoice(session.roundState);
+        session.roundState = result.state;
+        renderDecisionControls(session);
+        if (result.confirmed) advanceCurrentWord(session);
+        return;
+    }
+
+    const decisionChoice = getDecisionChoiceForKey(event.key);
+    if (session.state === "context-visible" && session.roundState.round === "initial"
+        && !session.retryMode && session.roundState.decisionVisible && decisionChoice) {
+        event.preventDefault();
+        if (event.repeat) return;
+        const result = selectOrConfirmChoice(session.roundState, decisionChoice);
+        session.roundState = result.state;
+        renderDecisionControls(session);
+        session.decisionEl?.querySelector(`[data-role="retry-choice"][data-choice="${decisionChoice}"]`)?.focus({ preventScroll: true });
+        if (result.confirmed) advanceCurrentWord(session);
         return;
     }
 
     if (event.key === "Escape") {
         event.preventDefault();
         if (!event.repeat) void session.dotNetReference.invokeMethodAsync("RestartFromClientAsync");
+        return;
+    }
+
+    const interactiveTarget = event.target instanceof Element
+        ? event.target.closest("a, button, input, textarea, select, [role='link']")
+        : null;
+    if (interactiveTarget) return;
+
+    if (event.key === "Tab") {
+        if (session.state === "context-visible" && session.roundState.round === "initial" && !session.retryMode) return;
+        event.preventDefault();
+        if (!event.repeat) {
+            session.traceEl?.focus({ preventScroll: true });
+        }
         return;
     }
 
@@ -226,6 +276,14 @@ function handleTypingKeyDown(session, event) {
     if (session.state === "context-visible" && (event.key === " " || event.key === "Enter")) {
         event.preventDefault();
         if (event.repeat) return;
+        if (session.roundState.round === "initial" && !session.retryMode) {
+            if (!session.roundState.decisionVisible) {
+                session.roundState = showTypingDecision(session.roundState);
+                renderDecisionControls(session);
+                session.decisionEl?.querySelector('[data-role="retry-choice"][data-choice="not-retry"]')?.focus({ preventScroll: true });
+            }
+            return;
+        }
         advanceCurrentWord(session);
         return;
     }
@@ -271,6 +329,70 @@ function handleTypingKeyDown(session, event) {
     }
 }
 
+function handleDecisionClick(session, event) {
+    if (activeSession !== session || session.state !== "context-visible" || session.isCompleting) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const choiceButton = target?.closest('[data-role="retry-choice"]');
+    const confirmButton = target?.closest('[data-role="retry-confirm"]');
+
+    if (choiceButton) {
+        event.preventDefault();
+        session.roundState = selectChoice(session.roundState, choiceButton.dataset.choice);
+        renderDecisionControls(session);
+        return;
+    }
+
+    if (confirmButton && !confirmButton.hidden) {
+        event.preventDefault();
+        const result = confirmSelectedChoice(session.roundState);
+        session.roundState = result.state;
+        renderDecisionControls(session);
+        if (result.confirmed) advanceCurrentWord(session);
+    }
+}
+
+function handleDecisionTab(session, event) {
+    if (activeSession !== session || !session.roundState.decisionVisible || event.key !== "Tab") return;
+
+    const controls = [...session.decisionEl.querySelectorAll("button:not([hidden])")];
+    if (controls.length === 0) return;
+
+    event.preventDefault();
+    const currentIndex = controls.indexOf(document.activeElement);
+    const nextIndex = event.shiftKey
+        ? (currentIndex <= 0 ? controls.length - 1 : currentIndex - 1)
+        : (currentIndex < 0 || currentIndex === controls.length - 1 ? 0 : currentIndex + 1);
+    controls[nextIndex].focus({ preventScroll: true });
+}
+
+function renderDecisionControls(session) {
+    const visible = session.roundState.round === "initial" && !session.retryMode
+        && session.roundState.decisionVisible && session.state === "context-visible";
+    if (session.decisionEl) session.decisionEl.hidden = !visible;
+
+    if (!visible) return;
+
+    session.decisionEl.querySelectorAll('[data-role="retry-choice"]').forEach((button) => {
+        const selected = button.dataset.choice === session.roundState.selectedChoice;
+        button.setAttribute("aria-pressed", String(selected));
+        button.classList.toggle("is-selected", selected);
+    });
+    const confirmButton = session.decisionEl.querySelector('[data-role="retry-confirm"]');
+    if (confirmButton) {
+        confirmButton.hidden = session.roundState.decisionCommitted;
+        confirmButton.textContent = session.roundState.selectedChoice === "retry" ? "Retry word" : "Continue";
+    }
+
+    const hint = session.decisionEl.querySelector('[data-role="retry-decision-hint"]');
+    if (hint) {
+        const confirmKey = session.roundState.selectedChoice === "retry" ? "F" : "J";
+        hint.textContent = session.roundState.selectedChoice
+            ? `Selected: ${session.roundState.selectedChoice === "retry" ? "Retry" : "Not retry"}. Press ${confirmKey} or the same arrow again, or Space to confirm.`
+            : "Use F / ← or J / → to select; press the same key again or Space to confirm.";
+    }
+
+}
+
 function handleTraceKeyDown(session, event) {
     if (activeSession !== session || event.isComposing || event.key !== "Escape") return;
 
@@ -298,7 +420,7 @@ function handleTraceClick(session, event) {
 }
 
 function startRetry(session, retryIndex) {
-    if (session.retryMode || session.isCompleting || session.state !== "typing") return;
+    if (session.retryMode || session.roundState.round !== "initial" || session.isCompleting || session.state !== "typing") return;
     if (!Number.isInteger(retryIndex) || !session.submittedIndexes.has(retryIndex)) return;
     if (session.currentIndex >= session.words.length) return;
 
@@ -330,7 +452,8 @@ function resumeNormalWord(session) {
 }
 
 function getTargetIndex(session) {
-    return session.retryMode ? session.retryIndex : session.currentIndex;
+    if (session.retryMode) return session.retryIndex;
+    return currentTargetIndex(session.roundState);
 }
 
 function normalizeMatchChar(value) {
@@ -369,6 +492,7 @@ function fitTargetToViewport(session) {
 
 function mountCurrentWord(session) {
     const targetIndex = getTargetIndex(session);
+    if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= session.words.length) return;
     const word = session.words[targetIndex].text;
     const singleWordEl = session.singleWordEl;
 
@@ -387,6 +511,7 @@ function mountCurrentWord(session) {
     session.attemptPersisted = false;
     clearFallback(session);
     clearCommentOverlay(session);
+    renderDecisionControls(session);
 
     const fragment = document.createDocumentFragment();
     for (let i = 0; i < word.length; i++) {
@@ -400,7 +525,10 @@ function mountCurrentWord(session) {
     requestAnimationFrame(() => fitTargetToViewport(session));
 
     if (session.modeLabelEl) {
-        session.modeLabelEl.textContent = `${session.completedCount} / ${session.words.length}`;
+        session.modeLabelEl.textContent = session.roundState.round === "retry"
+            ? `retry ${session.roundState.retryCursor + 1} / ${session.roundState.retryIndexes.length}`
+            : `${session.completedCount} / ${session.words.length}`;
+        session.modeLabelEl.classList.toggle("retry-round-progress", session.roundState.round === "retry");
     }
 
     if (session.hintEl) {
@@ -445,6 +573,7 @@ function revealCurrentContext(session) {
         renderFallbackResult(session, cachedResult);
         session.contextLoading = false;
         session.state = "context-visible";
+        renderDecisionControls(session);
         return;
     }
 
@@ -468,12 +597,14 @@ function revealCurrentContext(session) {
             renderFallbackResult(session, result);
             session.contextLoading = false;
             session.state = "context-visible";
+            renderDecisionControls(session);
         })
         .catch(() => {
             if (activeSession !== session || session.contextRequestId !== requestId) return;
             renderFallbackUnavailable(session);
             session.contextLoading = false;
             session.state = "context-visible";
+            renderDecisionControls(session);
         });
 }
 
@@ -512,22 +643,33 @@ function advanceCurrentWord(session) {
         return;
     }
 
-    const wordObj = session.words[session.currentIndex];
+    const targetIndex = getTargetIndex(session);
     const submittedSessionId = session.sessionId;
 
-    session.completedCount++;
-    session.currentIndex++;
-    session.lastSubmittedIndex = session.currentIndex - 1;
+    if (session.roundState.round === "initial") session.completedCount++;
+    session.lastSubmittedIndex = targetIndex;
     updateWpm(session);
 
-    if (session.currentIndex < session.words.length) {
+    const advanceState = session.roundState.round === "retry"
+        ? { ...session.roundState, decisionCommitted: true }
+        : session.roundState;
+    const transition = advanceTypingRound(advanceState);
+    session.roundState = transition.state;
+    session.currentIndex = Math.min(session.roundState.currentIndex, session.words.length - 1);
+
+    if (!transition.complete) {
+        if (session.modeLabelEl && session.roundState.round === "retry") {
+            session.modeLabelEl.textContent = `retry ${session.roundState.retryCursor + 1} / ${session.roundState.retryIndexes.length}`;
+        }
         mountCurrentWord(session);
         updateTraceProgress(session);
+        session.typingArea.focus({ preventScroll: true });
         return;
     }
 
+    session.roundState = { ...session.roundState, decisionVisible: false };
+    renderDecisionControls(session);
     updateTraceProgress(session, true, true);
-
     session.isCompleting = true;
     if (session.modeLabelEl) {
         session.modeLabelEl.textContent = `${session.completedCount} / ${session.words.length}`;
@@ -549,7 +691,7 @@ function updateTraceProgress(session, markSubmitted = false, isComplete = false)
         ? session.words.length - 1
         : session.retryMode
             ? session.retryIndex
-            : session.currentIndex;
+            : currentTargetIndex(session.roundState);
     const mostRecentIndex = isComplete
         ? session.words.length - 1
         : session.lastSubmittedIndex;
@@ -557,11 +699,11 @@ function updateTraceProgress(session, markSubmitted = false, isComplete = false)
     const rows = session.traceEl.querySelectorAll("[data-trace-index]");
     rows.forEach((row, index) => {
         const isCurrent = !isComplete && index === targetIndex;
-        const isCompleted = isComplete || (
-            session.retryMode
+        const isCompleted = isComplete || (session.roundState.round === "retry"
+            ? index < session.words.length
+            : session.retryMode
                 ? index < normalCurrentIndex
-                : index < session.currentIndex
-        );
+                : index < session.currentIndex);
         const effectiveCompleted = isCompleted && !isCurrent;
         const isRecent = index === mostRecentIndex;
         const status = isCurrent ? "current" : effectiveCompleted ? "completed" : "upcoming";
@@ -582,6 +724,7 @@ function updateTraceProgress(session, markSubmitted = false, isComplete = false)
         const canRetry = !isComplete
             && session.submittedIndexes.has(index)
             && !session.retryMode
+            && session.roundState.round === "initial"
             && session.state === "typing";
         const existingWord = row.querySelector('[data-role="trace-word"], [data-role="trace-retry"]');
 
